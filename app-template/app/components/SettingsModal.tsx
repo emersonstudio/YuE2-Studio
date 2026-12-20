@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Settings } from 'lucide-react';
+import { KeyRound, Settings } from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
 import { useTheme } from '../context/ThemeContext';
 import { LANGUAGE_NAMES, type Language } from '../i18n/translations';
 import {
+  useAiCredentials,
   useSaveStudioSettings,
+  useSetOpenRouterKey,
   useStudioHealth,
   useStudioSettings,
 } from '../services/queryClient';
@@ -33,14 +35,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, onNotify 
   const { theme, setTheme } = useTheme();
   const settingsQuery = useStudioSettings();
   const saveSettings = useSaveStudioSettings();
+  const credentials = useAiCredentials();
+  const setOpenRouterKey = useSetOpenRouterKey();
   const health = useStudioHealth();
 
   const [tab, setTab] = useState<SettingsTab>('general');
+  const [openRouterKeyDraft, setOpenRouterKeyDraft] = useState('');
   const [draft, setDraft] = useState<StudioSettings>({
     display_name: 'Local Studio',
     language,
     theme,
     telemetry_enabled: false,
+    local_openai_base_url: 'http://127.0.0.1:8080/v1',
     provider_selections: [],
   });
 
@@ -57,6 +63,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, onNotify 
         sel.capability === capability ? { ...sel, mode } : sel,
       ),
     }));
+  };
+
+  const handleProviderModelChange = (capability: string, mode: ExecutionMode, model: string) => {
+    const clean = model.trim() || null;
+    setDraft((prev) => ({
+      ...prev,
+      provider_selections: prev.provider_selections.map((sel) => {
+        if (sel.capability !== capability) return sel;
+        if (mode === 'open_router') return { ...sel, openrouter_model: clean };
+        return { ...sel, local_model: clean };
+      }),
+    }));
+  };
+
+  const handleSaveKey = async (apiKey: string | null) => {
+    try {
+      await setOpenRouterKey.mutateAsync(apiKey);
+      setOpenRouterKeyDraft('');
+      onNotify({ type: 'success', message: apiKey ? t('keySaved') : t('keyCleared') });
+    } catch (err) {
+      onNotify({ type: 'error', message: err instanceof Error ? err.message : String(err) });
+    }
   };
 
   const handleSave = async () => {
@@ -78,6 +106,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, onNotify 
     }
   };
 
+  const orCred = credentials.data?.openrouter;
+  const keyStatusLabel =
+    orCred?.source === 'environment'
+      ? t('keySourceEnv')
+      : orCred?.source === 'local_store'
+        ? t('keySourceLocal')
+        : t('keyNotSet');
+
   return (
     <Dialog
       title={
@@ -88,7 +124,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, onNotify 
       }
       closeLabel={t('close')}
       onClose={onClose}
-      maxWidthClass="max-w-xl"
+      maxWidthClass="max-w-2xl"
     >
       <div className="flex-1 overflow-y-auto px-5 py-4">
         <Tabs
@@ -162,40 +198,118 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, onNotify 
         )}
 
         {tab === 'providers' && (
-          <div className="space-y-4">
+          <div className="space-y-5">
             <Notice tone="info" text={t('providersNotice')} role={null} />
-            <div className="space-y-2.5">
-              {draft.provider_selections.map((selection) => (
-                <div
-                  key={selection.capability}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200 bg-zinc-50/70 px-3.5 py-3 dark:border-white/10 dark:bg-studio-card"
+
+            {/* Local OpenAI-compatible runtime URL */}
+            <div>
+              <FieldLabel
+                htmlFor="settings-local-openai-url"
+                label={t('localOpenAiUrlLabel')}
+                hint={t('localOpenAiUrlHint')}
+              />
+              <input
+                id="settings-local-openai-url"
+                value={draft.local_openai_base_url}
+                onChange={(e) => setDraft({ ...draft, local_openai_base_url: e.target.value })}
+                className={INPUT_CLASS}
+              />
+            </div>
+
+            {/* Server-side OpenRouter API key */}
+            <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-white/10 dark:bg-studio-card">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-100">
+                  <KeyRound size={14} className="text-pink-500" />
+                  {t('openRouterKeyLabel')}
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                    orCred?.configured
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-zinc-200 text-zinc-600 dark:bg-white/10 dark:text-zinc-400'
+                  }`}
                 >
-                  <div>
-                    <div className="font-mono text-xs font-semibold text-zinc-900 dark:text-white">
-                      {selection.capability}
-                    </div>
-                    <div className="text-xs text-zinc-500 dark:text-zinc-400">
-                      {selection.mode === 'local'
-                        ? selection.local_engine ?? 'native-worker'
-                        : selection.remote_provider ?? 'open_router'}
-                    </div>
-                  </div>
-                  <select
-                    aria-label={selection.capability}
-                    value={selection.mode}
-                    onChange={(e) =>
-                      handleProviderModeChange(
-                        selection.capability,
-                        e.target.value as ExecutionMode,
-                      )
-                    }
-                    className="rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-800 dark:border-white/10 dark:bg-zinc-900 dark:text-zinc-100"
+                  {keyStatusLabel}
+                </span>
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  value={openRouterKeyDraft}
+                  disabled={orCred?.source === 'environment'}
+                  onChange={(e) => setOpenRouterKeyDraft(e.target.value)}
+                  placeholder={t('openRouterKeyPlaceholder')}
+                  className={INPUT_CLASS}
+                />
+                <SecondaryButton
+                  disabled={
+                    setOpenRouterKey.isPending ||
+                    orCred?.source === 'environment' ||
+                    !openRouterKeyDraft.trim()
+                  }
+                  onClick={() => void handleSaveKey(openRouterKeyDraft.trim())}
+                >
+                  {t('saveKeyAction')}
+                </SecondaryButton>
+                {orCred?.source === 'local_store' && (
+                  <SecondaryButton
+                    disabled={setOpenRouterKey.isPending}
+                    onClick={() => void handleSaveKey(null)}
                   >
-                    <option value="local">{t('executionModeLocal')}</option>
-                    <option value="remote">{t('executionModeRemote')}</option>
-                  </select>
-                </div>
-              ))}
+                    {t('clearKeyAction')}
+                  </SecondaryButton>
+                )}
+              </div>
+            </div>
+
+            {/* Capability-level routing */}
+            <div className="space-y-2.5">
+              {draft.provider_selections.map((selection) => {
+                const activeModelValue =
+                  selection.mode === 'open_router'
+                    ? selection.openrouter_model ?? ''
+                    : selection.local_model ?? '';
+                return (
+                  <div
+                    key={selection.capability}
+                    className="space-y-2 rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-white/10 dark:bg-studio-card"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-mono text-xs font-semibold text-zinc-900 dark:text-white">
+                        {selection.capability}
+                      </div>
+                      <select
+                        aria-label={selection.capability}
+                        value={selection.mode}
+                        onChange={(e) =>
+                          handleProviderModeChange(
+                            selection.capability,
+                            e.target.value as ExecutionMode,
+                          )
+                        }
+                        className="rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-800 dark:border-white/10 dark:bg-zinc-900 dark:text-zinc-100"
+                      >
+                        <option value="local">{t('executionModeLocal')}</option>
+                        <option value="local_open_ai">{t('executionModeLocalOpenAi')}</option>
+                        <option value="open_router">{t('executionModeOpenRouter')}</option>
+                      </select>
+                    </div>
+                    <input
+                      value={activeModelValue}
+                      onChange={(e) =>
+                        handleProviderModelChange(
+                          selection.capability,
+                          selection.mode,
+                          e.target.value,
+                        )
+                      }
+                      placeholder={t('capabilityModelPlaceholder')}
+                      className={`${INPUT_CLASS} text-xs font-mono`}
+                    />
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
@@ -206,6 +320,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, onNotify 
               <div className="text-zinc-500 dark:text-zinc-400">{t('runtimeDataDir')}</div>
               <div className="mt-1 break-all font-mono text-zinc-900 dark:text-white">
                 {health.data?.data_dir ?? '—'}
+              </div>
+            </div>
+            <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-white/10 dark:bg-studio-card">
+              <div className="text-zinc-500 dark:text-zinc-400">{t('modelsDirLabel')}</div>
+              <div className="mt-1 break-all font-mono text-zinc-900 dark:text-white">
+                {health.data?.models_dir ?? '—'}
               </div>
             </div>
             <div className="grid grid-cols-2 gap-3">

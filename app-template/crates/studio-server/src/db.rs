@@ -10,57 +10,89 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
-use studio_core::StudioSettings;
+use studio_core::{ExecutionMode, InstallState, StudioSettings};
 use uuid::Uuid;
 
 use crate::{
     error::AppError,
     models::{
-        CreateItemRequest, CreateJournalRequest, ItemStatus, JournalEntry, ListItemsQuery,
-        UpdateItemRequest, WorkspaceItem,
+        AiRunRecord, CreateItemRequest, CreateJournalRequest, InstalledModelRecord, ItemStatus,
+        JournalEntry, ListItemsQuery, UpdateItemRequest, WorkspaceItem,
     },
 };
 
 /// Maximum number of recent journal rows retained in SQLite.
 pub const JOURNAL_MAX_ENTRIES: i64 = 500;
 
-const MIGRATIONS: &[(i64, &str)] = &[(
-    1,
-    r#"
-    CREATE TABLE IF NOT EXISTS workspace_items (
-        id TEXT PRIMARY KEY,
-        title TEXT NOT NULL,
-        summary TEXT NOT NULL DEFAULT '',
-        status TEXT NOT NULL DEFAULT 'draft',
-        tags_json TEXT NOT NULL DEFAULT '[]',
-        metadata_json TEXT NOT NULL DEFAULT '{}',
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-    );
+const MIGRATIONS: &[(i64, &str)] = &[
+    (
+        1,
+        r#"
+        CREATE TABLE IF NOT EXISTS workspace_items (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            summary TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'draft',
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
 
-    CREATE INDEX IF NOT EXISTS idx_workspace_items_status
-        ON workspace_items(status);
+        CREATE INDEX IF NOT EXISTS idx_workspace_items_status
+            ON workspace_items(status);
 
-    CREATE INDEX IF NOT EXISTS idx_workspace_items_updated
-        ON workspace_items(updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_workspace_items_updated
+            ON workspace_items(updated_at DESC);
 
-    CREATE TABLE IF NOT EXISTS app_settings (
-        key TEXT PRIMARY KEY,
-        value_json TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-    );
+        CREATE TABLE IF NOT EXISTS app_settings (
+            key TEXT PRIMARY KEY,
+            value_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
 
-    CREATE TABLE IF NOT EXISTS journal_entries (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        at TEXT NOT NULL,
-        source TEXT NOT NULL,
-        tone TEXT NOT NULL DEFAULT 'info',
-        action TEXT NOT NULL DEFAULT '',
-        target TEXT NOT NULL DEFAULT '',
-        text TEXT NOT NULL DEFAULT ''
-    );
-    "#,
-)];
+        CREATE TABLE IF NOT EXISTS journal_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            at TEXT NOT NULL,
+            source TEXT NOT NULL,
+            tone TEXT NOT NULL DEFAULT 'info',
+            action TEXT NOT NULL DEFAULT '',
+            target TEXT NOT NULL DEFAULT '',
+            text TEXT NOT NULL DEFAULT ''
+        );
+        "#,
+    ),
+    (
+        2,
+        r#"
+        CREATE TABLE IF NOT EXISTS installed_models (
+            model_id TEXT PRIMARY KEY,
+            engine_id TEXT NOT NULL,
+            capability TEXT NOT NULL,
+            local_path TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'installed',
+            installed_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS ai_runs (
+            id TEXT PRIMARY KEY,
+            capability TEXT NOT NULL,
+            execution_mode TEXT NOT NULL,
+            engine_id TEXT NOT NULL,
+            model_id TEXT NOT NULL,
+            prompt TEXT NOT NULL,
+            response TEXT NOT NULL,
+            status TEXT NOT NULL,
+            latency_ms INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_ai_runs_created
+            ON ai_runs(created_at DESC);
+        "#,
+    ),
+];
 
 #[derive(Clone)]
 pub struct Store {
@@ -311,7 +343,7 @@ impl Store {
             )
             .optional()?;
         match raw {
-            Some(json) => serde_json::from_str(&json).map_err(|e| AppError::Internal(e.into())),
+            Some(json) => Ok(serde_json::from_str(&json).unwrap_or_default()),
             None => Ok(StudioSettings::default()),
         }
     }
@@ -353,7 +385,6 @@ impl Store {
         )?;
         let id = conn.last_insert_rowid();
 
-        // Keep the journal bounded so long-lived desktop installs never grow unboundedly.
         conn.execute(
             r#"
             DELETE FROM journal_entries
@@ -406,6 +437,151 @@ impl Store {
         }
         Ok(entries)
     }
+
+    pub fn list_installed_models(&self) -> Result<Vec<InstalledModelRecord>, AppError> {
+        let conn = self
+            .connection
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT model_id, engine_id, capability, local_path, size_bytes, status, installed_at
+            FROM installed_models
+            ORDER BY installed_at DESC
+            "#,
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let status_str: String = row.get(5)?;
+            Ok(InstalledModelRecord {
+                model_id: row.get(0)?,
+                engine_id: row.get(1)?,
+                capability: row.get(2)?,
+                local_path: row.get(3)?,
+                size_bytes: row.get::<_, i64>(4)?.max(0) as u64,
+                status: parse_install_state(&status_str),
+                installed_at: row.get(6)?,
+            })
+        })?;
+        let mut records = Vec::new();
+        for row in rows {
+            records.push(row?);
+        }
+        Ok(records)
+    }
+
+    pub fn upsert_installed_model(
+        &self,
+        record: &InstalledModelRecord,
+    ) -> Result<InstalledModelRecord, AppError> {
+        let conn = self
+            .connection
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        conn.execute(
+            r#"
+            INSERT INTO installed_models (model_id, engine_id, capability, local_path, size_bytes, status, installed_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            ON CONFLICT(model_id) DO UPDATE SET
+                engine_id = excluded.engine_id,
+                capability = excluded.capability,
+                local_path = excluded.local_path,
+                size_bytes = excluded.size_bytes,
+                status = excluded.status,
+                installed_at = excluded.installed_at
+            "#,
+            params![
+                record.model_id,
+                record.engine_id,
+                record.capability,
+                record.local_path,
+                record.size_bytes as i64,
+                install_state_str(record.status),
+                record.installed_at,
+            ],
+        )?;
+        Ok(record.clone())
+    }
+
+    pub fn delete_installed_model(&self, model_id: &str) -> Result<Option<String>, AppError> {
+        let conn = self
+            .connection
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let local_path: Option<String> = conn
+            .query_row(
+                "SELECT local_path FROM installed_models WHERE model_id = ?1",
+                params![model_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        conn.execute(
+            "DELETE FROM installed_models WHERE model_id = ?1",
+            params![model_id],
+        )?;
+        Ok(local_path)
+    }
+
+    pub fn insert_ai_run(&self, run: &AiRunRecord) -> Result<(), AppError> {
+        let conn = self
+            .connection
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        conn.execute(
+            r#"
+            INSERT INTO ai_runs (id, capability, execution_mode, engine_id, model_id, prompt, response, status, latency_ms, created_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            "#,
+            params![
+                run.id,
+                run.capability,
+                execution_mode_str(run.execution_mode),
+                run.engine_id,
+                run.model_id,
+                run.prompt,
+                run.response,
+                run.status,
+                run.latency_ms as i64,
+                run.created_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_ai_runs(&self, limit: usize) -> Result<Vec<AiRunRecord>, AppError> {
+        let conn = self
+            .connection
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let capped = limit.min(200) as i64;
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT id, capability, execution_mode, engine_id, model_id, prompt, response, status, latency_ms, created_at
+            FROM ai_runs
+            ORDER BY created_at DESC, id DESC
+            LIMIT ?1
+            "#,
+        )?;
+        let rows = stmt.query_map(params![capped], |row| {
+            let mode_str: String = row.get(2)?;
+            Ok(AiRunRecord {
+                id: row.get(0)?,
+                capability: row.get(1)?,
+                execution_mode: parse_execution_mode(&mode_str),
+                engine_id: row.get(3)?,
+                model_id: row.get(4)?,
+                prompt: row.get(5)?,
+                response: row.get(6)?,
+                status: row.get(7)?,
+                latency_ms: row.get::<_, i64>(8)?.max(0) as u64,
+                created_at: row.get(9)?,
+            })
+        })?;
+        let mut runs = Vec::new();
+        for row in rows {
+            runs.push(row?);
+        }
+        Ok(runs)
+    }
 }
 
 fn map_item_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkspaceItem> {
@@ -437,6 +613,40 @@ fn normalize_tags(tags: Vec<String>) -> Vec<String> {
         }
     }
     normalized
+}
+
+fn install_state_str(state: InstallState) -> &'static str {
+    match state {
+        InstallState::NotInstalled => "not_installed",
+        InstallState::Installing => "installing",
+        InstallState::Installed => "installed",
+        InstallState::Error => "error",
+    }
+}
+
+fn parse_install_state(value: &str) -> InstallState {
+    match value {
+        "installed" => InstallState::Installed,
+        "installing" => InstallState::Installing,
+        "error" => InstallState::Error,
+        _ => InstallState::NotInstalled,
+    }
+}
+
+fn execution_mode_str(mode: ExecutionMode) -> &'static str {
+    match mode {
+        ExecutionMode::Local => "local",
+        ExecutionMode::LocalOpenAi => "local_open_ai",
+        ExecutionMode::OpenRouter => "open_router",
+    }
+}
+
+fn parse_execution_mode(value: &str) -> ExecutionMode {
+    match value {
+        "local_open_ai" => ExecutionMode::LocalOpenAi,
+        "open_router" => ExecutionMode::OpenRouter,
+        _ => ExecutionMode::Local,
+    }
 }
 
 #[cfg(test)]
@@ -487,5 +697,38 @@ mod tests {
 
         store.delete_item(&created.id).expect("delete item");
         assert!(store.get_item(&created.id).is_err());
+    }
+
+    #[test]
+    fn installed_models_and_ai_runs_persist_in_sqlite() {
+        let store = Store::open_in_memory().expect("in-memory sqlite");
+        let rec = InstalledModelRecord {
+            model_id: "local-llm-light-q4".into(),
+            engine_id: "local-runtime".into(),
+            capability: "text_generation".into(),
+            local_path: "/tmp/models/local-llm-light-q4/manifest.json".into(),
+            size_bytes: 1024,
+            status: InstallState::Installed,
+            installed_at: Utc::now().to_rfc3339(),
+        };
+        store.upsert_installed_model(&rec).expect("upsert model");
+        assert_eq!(store.list_installed_models().unwrap().len(), 1);
+
+        let run = AiRunRecord {
+            id: Uuid::now_v7().to_string(),
+            capability: "text_generation".into(),
+            execution_mode: ExecutionMode::Local,
+            engine_id: "local-runtime".into(),
+            model_id: "local-llm-light-q4".into(),
+            prompt: "Summarize".into(),
+            response: "Done".into(),
+            status: "completed".into(),
+            latency_ms: 42,
+            created_at: Utc::now().to_rfc3339(),
+        };
+        store.insert_ai_run(&run).expect("insert run");
+        let runs = store.list_ai_runs(10).expect("list runs");
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].model_id, "local-llm-light-q4");
     }
 }

@@ -1,8 +1,23 @@
 import React from 'react';
-import { ChevronLeft, ChevronRight, LayoutGrid, Moon, ScrollText, Settings, Sun } from 'lucide-react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Cpu,
+  LayoutGrid,
+  Moon,
+  ScrollText,
+  Settings,
+  Sparkles,
+  Sun,
+} from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
 import { useTheme } from '../context/ThemeContext';
-import { useStudioHealth, useStudioSettings } from '../services/queryClient';
+import {
+  useAiCredentials,
+  useAiModels,
+  useStudioHealth,
+  useStudioSettings,
+} from '../services/queryClient';
 import type { ViewId } from '../types';
 import { ResourceMonitor } from './ResourceMonitor';
 
@@ -37,8 +52,10 @@ const StatusLine: React.FC<{ active: boolean; pending?: boolean; label: string }
 const ServiceWidget: React.FC<{ isOpen: boolean }> = ({ isOpen }) => {
   const { t } = useI18n();
   const health = useStudioHealth();
+  const credentials = useAiCredentials();
   const ready = health.data?.status === 'ok';
   const dbReady = health.data?.db_ready === true;
+  const openRouterConfigured = credentials.data?.openrouter.configured === true;
   const unreachable = health.isError;
 
   if (!isOpen) {
@@ -79,6 +96,10 @@ const ServiceWidget: React.FC<{ isOpen: boolean }> = ({ isOpen }) => {
         active={dbReady}
         pending={!ready && !unreachable}
         label={dbReady ? t('databaseReady') : t('databaseOffline')}
+      />
+      <StatusLine
+        active={openRouterConfigured}
+        label={openRouterConfigured ? t('openRouterConfigured') : t('openRouterNotConfigured')}
       />
     </div>
   );
@@ -132,7 +153,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const { theme, toggleTheme } = useTheme();
   const health = useStudioHealth();
   const settings = useStudioSettings();
+  const models = useAiModels();
   const displayName = settings.data?.display_name || 'Local Studio';
+  const installedModelsCount = (models.data ?? []).filter(
+    (m) => m.install_state === 'installed',
+  ).length;
 
   return (
     <>
@@ -154,7 +179,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
-              onClick={() => onNavigate('workspace')}
+              onClick={() => onNavigate('ai')}
               className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] bg-linear-to-br from-orange-500 to-pink-600 shadow-xs transition-transform hover:scale-105"
               title={t('appName')}
             >
@@ -185,11 +210,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         <nav className="flex min-h-0 w-full flex-1 flex-col gap-1.5 overflow-y-auto px-3">
           <NavItem
+            icon={<Sparkles size={19} />}
+            label={t('navAi')}
+            active={currentView === 'ai'}
+            onClick={() => onNavigate('ai')}
+            isExpanded={isOpen}
+          />
+          <NavItem
             icon={<LayoutGrid size={19} />}
             label={t('navWorkspace')}
             active={currentView === 'workspace'}
             onClick={() => onNavigate('workspace')}
             isExpanded={isOpen}
+          />
+          <NavItem
+            icon={<Cpu size={19} />}
+            label={t('navModels')}
+            active={currentView === 'models'}
+            onClick={() => onNavigate('models')}
+            isExpanded={isOpen}
+            badge={installedModelsCount || undefined}
           />
           <NavItem
             icon={<ScrollText size={19} />}

@@ -1,5 +1,7 @@
 //! End-to-end HTTP + SQLite integration tests for studio-server.
 
+use std::time::Duration;
+
 use axum::{
     body::Body,
     http::{Method, Request, StatusCode, header},
@@ -9,11 +11,11 @@ use studio_core::{APP_ID, paths::RuntimePaths};
 use studio_server::{AppState, build_router, db::Store};
 use tower::ServiceExt;
 
-fn test_app() -> axum::Router {
+fn test_app() -> (axum::Router, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("temp dir");
     let paths = RuntimePaths::from_root(dir.path().to_path_buf(), true);
     let store = Store::open_in_memory().expect("in-memory sqlite");
-    build_router(AppState::from_store(store, paths))
+    (build_router(AppState::from_store(store, paths)), dir)
 }
 
 async fn json_body(response: axum::response::Response) -> Value {
@@ -25,7 +27,7 @@ async fn json_body(response: axum::response::Response) -> Value {
 
 #[tokio::test]
 async fn health_endpoint_reports_native_service_identity() {
-    let app = test_app();
+    let (app, _dir) = test_app();
     let response = app
         .oneshot(Request::get("/health").body(Body::empty()).unwrap())
         .await
@@ -37,13 +39,14 @@ async fn health_endpoint_reports_native_service_identity() {
     assert_eq!(body["app"], APP_ID);
     assert_eq!(body["runtime"], "native");
     assert_eq!(body["db_ready"], true);
+    assert!(body["models_dir"].as_str().is_some());
+    assert!(!body["engines"].as_array().unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn items_crud_and_journal_flow() {
-    let app = test_app();
+    let (app, _dir) = test_app();
 
-    // Create item
     let create_req = Request::builder()
         .method(Method::POST)
         .uri("/v1/items")
@@ -64,7 +67,6 @@ async fn items_crud_and_journal_flow() {
     let id = created["id"].as_str().expect("item id").to_string();
     assert_eq!(created["title"], "Design system audit");
 
-    // List & filter
     let list_res = app
         .clone()
         .oneshot(
@@ -78,7 +80,6 @@ async fn items_crud_and_journal_flow() {
     let listed = json_body(list_res).await;
     assert_eq!(listed.as_array().unwrap().len(), 1);
 
-    // Patch item
     let patch_req = Request::builder()
         .method(Method::PATCH)
         .uri(format!("/v1/items/{id}"))
@@ -90,7 +91,6 @@ async fn items_crud_and_journal_flow() {
     let patched = json_body(patch_res).await;
     assert_eq!(patched["status"], "archived");
 
-    // Journal recorded creation
     let journal_res = app
         .clone()
         .oneshot(Request::get("/v1/journal").body(Body::empty()).unwrap())
@@ -100,7 +100,6 @@ async fn items_crud_and_journal_flow() {
     let journal = json_body(journal_res).await;
     assert!(!journal.as_array().unwrap().is_empty());
 
-    // Delete item
     let delete_req = Request::builder()
         .method(Method::DELETE)
         .uri(format!("/v1/items/{id}"))
@@ -109,7 +108,6 @@ async fn items_crud_and_journal_flow() {
     let delete_res = app.clone().oneshot(delete_req).await.unwrap();
     assert_eq!(delete_res.status(), StatusCode::NO_CONTENT);
 
-    // Confirm 404 after delete
     let get_res = app
         .oneshot(
             Request::get(format!("/v1/items/{id}"))
@@ -123,9 +121,8 @@ async fn items_crud_and_journal_flow() {
 
 #[tokio::test]
 async fn settings_persist_and_background_jobs_support_cancellation() {
-    let app = test_app();
+    let (app, _dir) = test_app();
 
-    // Update settings
     let settings_res = app
         .clone()
         .oneshot(
@@ -139,6 +136,7 @@ async fn settings_persist_and_background_jobs_support_cancellation() {
                         "language": "pt",
                         "theme": "dark",
                         "telemetry_enabled": false,
+                        "local_openai_base_url": "http://127.0.0.1:8080/v1",
                         "provider_selections": []
                     })
                     .to_string(),
@@ -158,7 +156,6 @@ async fn settings_persist_and_background_jobs_support_cancellation() {
     assert_eq!(settings["display_name"], "Emerson Studio");
     assert_eq!(settings["language"], "pt");
 
-    // Start & cancel job
     let start_res = app
         .clone()
         .oneshot(
@@ -190,4 +187,122 @@ async fn settings_persist_and_background_jobs_support_cancellation() {
     assert_eq!(cancel_res.status(), StatusCode::OK);
     let cancelled = json_body(cancel_res).await;
     assert_eq!(cancelled["status"], "cancelled");
+}
+
+#[tokio::test]
+async fn ai_models_install_credentials_and_inference_flow() {
+    let (app, _dir) = test_app();
+
+    // Hardware & catalog discovery
+    let hw_res = app
+        .clone()
+        .oneshot(Request::get("/v1/ai/hardware").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(hw_res.status(), StatusCode::OK);
+    let hw = json_body(hw_res).await;
+    assert!(hw["cpu_cores"].as_u64().unwrap() >= 1);
+
+    let models_res = app
+        .clone()
+        .oneshot(Request::get("/v1/ai/models").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(models_res.status(), StatusCode::OK);
+    let models = json_body(models_res).await;
+    assert!(models.as_array().unwrap().len() >= 3);
+
+    // Install local model and wait for completion
+    let install_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/ai/models/local-llm-light-q4/install")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(install_res.status(), StatusCode::ACCEPTED);
+
+    tokio::time::sleep(Duration::from_millis(900)).await;
+
+    let models_after = json_body(
+        app.clone()
+            .oneshot(Request::get("/v1/ai/models").body(Body::empty()).unwrap())
+            .await
+            .unwrap(),
+    )
+    .await;
+    let light = models_after
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "local-llm-light-q4")
+        .unwrap();
+    assert_eq!(light["install_state"], "installed");
+
+    // Local inference persists run to SQLite
+    let infer_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/ai/infer")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "capability": "text_generation",
+                        "prompt": "Summarize the desktop architecture."
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(infer_res.status(), StatusCode::OK);
+    let run = json_body(infer_res).await;
+    assert_eq!(run["execution_mode"], "local");
+    assert_eq!(run["model_id"], "local-llm-light-q4");
+
+    let runs_res = app
+        .clone()
+        .oneshot(Request::get("/v1/ai/runs").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let runs = json_body(runs_res).await;
+    assert_eq!(runs.as_array().unwrap().len(), 1);
+
+    // Server-side credential status never returns raw API key
+    let cred_put = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/v1/ai/credentials/local-openai")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "api_key": "sk-secret-local" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cred_put.status(), StatusCode::OK);
+    let cred_body = json_body(cred_put).await;
+    assert_eq!(cred_body["configured"], true);
+    assert!(!cred_body.to_string().contains("sk-secret-local"));
+
+    // Uninstall local model cleanly
+    let del_res = app
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri("/v1/ai/models/local-llm-light-q4")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_res.status(), StatusCode::NO_CONTENT);
 }

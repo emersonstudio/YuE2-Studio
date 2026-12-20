@@ -2,11 +2,18 @@ import { QueryClient, useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { apiUrl, STUDIO_API_BLOCKED } from './apiBase';
 import type {
+  AiInferRequest,
+  AiRunRecord,
   BackgroundJob,
   CreateItemPayload,
+  CredentialsStatus,
+  EngineDescriptor,
+  HardwareProfile,
   HealthResponse,
   ItemStatus,
   JournalEntry,
+  ModelStatusView,
+  ProviderCredentialStatus,
   ResourceResponse,
   StudioEvent,
   StudioSettings,
@@ -84,6 +91,11 @@ export async function requestJson<T>(path: string, init?: RequestInit): Promise<
 export const queryKeys = {
   health: ['studio-health'] as const,
   resources: ['studio-resources'] as const,
+  hardware: ['ai-hardware'] as const,
+  engines: ['ai-engines'] as const,
+  models: ['ai-models'] as const,
+  credentials: ['ai-credentials'] as const,
+  aiRuns: ['ai-runs'] as const,
   items: (search: string, status: ItemStatus | 'all') => ['items', search, status] as const,
   settings: ['studio-settings'] as const,
   journal: ['studio-journal'] as const,
@@ -103,6 +115,108 @@ export function useSystemResources() {
     queryKey: queryKeys.resources,
     queryFn: () => requestJson<ResourceResponse>('/v1/system/resources'),
     refetchInterval: (query) => query.state.data?.poll_interval_ms ?? 2_500,
+  });
+}
+
+export function useAiHardware() {
+  return useQuery({
+    queryKey: queryKeys.hardware,
+    queryFn: () => requestJson<HardwareProfile>('/v1/ai/hardware'),
+    staleTime: 60_000,
+  });
+}
+
+export function useAiEngines() {
+  return useQuery({
+    queryKey: queryKeys.engines,
+    queryFn: () => requestJson<EngineDescriptor[]>('/v1/ai/engines'),
+  });
+}
+
+export function useAiModels() {
+  return useQuery({
+    queryKey: queryKeys.models,
+    queryFn: () => requestJson<ModelStatusView[]>('/v1/ai/models'),
+  });
+}
+
+export function useInstallAiModel() {
+  return useMutation({
+    mutationFn: (modelId: string) =>
+      requestJson<ModelStatusView>(`/v1/ai/models/${encodeURIComponent(modelId)}/install`, {
+        method: 'POST',
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.models });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.engines });
+    },
+  });
+}
+
+export function useCancelAiModelInstall() {
+  return useMutation({
+    mutationFn: (modelId: string) =>
+      requestJson<void>(`/v1/ai/models/${encodeURIComponent(modelId)}/cancel`, {
+        method: 'POST',
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.models });
+    },
+  });
+}
+
+export function useUninstallAiModel() {
+  return useMutation({
+    mutationFn: (modelId: string) =>
+      requestJson<void>(`/v1/ai/models/${encodeURIComponent(modelId)}`, {
+        method: 'DELETE',
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.models });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.engines });
+    },
+  });
+}
+
+export function useAiCredentials() {
+  return useQuery({
+    queryKey: queryKeys.credentials,
+    queryFn: () => requestJson<CredentialsStatus>('/v1/ai/credentials'),
+  });
+}
+
+export function useSetOpenRouterKey() {
+  return useMutation({
+    mutationFn: (apiKey: string | null) =>
+      requestJson<ProviderCredentialStatus>('/v1/ai/credentials/openrouter', {
+        method: 'PUT',
+        body: JSON.stringify({ api_key: apiKey }),
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.credentials });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.engines });
+    },
+  });
+}
+
+export function useAiRuns() {
+  return useQuery({
+    queryKey: queryKeys.aiRuns,
+    queryFn: () => requestJson<AiRunRecord[]>('/v1/ai/runs?limit=50'),
+  });
+}
+
+export function useRunAiInference() {
+  return useMutation({
+    mutationFn: (request: AiInferRequest) =>
+      requestJson<AiRunRecord>('/v1/ai/infer', {
+        method: 'POST',
+        body: JSON.stringify(request),
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.aiRuns });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.journal });
+    },
   });
 }
 
@@ -173,6 +287,7 @@ export function useSaveStudioSettings() {
       }),
     onSuccess: (saved) => {
       queryClient.setQueryData(queryKeys.settings, saved);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.engines });
     },
   });
 }
@@ -189,7 +304,13 @@ export function useAppendJournal() {
     mutationFn: (text: string) =>
       requestJson<JournalEntry>('/v1/journal', {
         method: 'POST',
-        body: JSON.stringify({ source: 'user', tone: 'info', action: 'note', target: 'workspace', text }),
+        body: JSON.stringify({
+          source: 'user',
+          tone: 'info',
+          action: 'note',
+          target: 'workspace',
+          text,
+        }),
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.journal });
@@ -231,7 +352,7 @@ export function useCancelBackgroundJob() {
 
 /**
  * Subscribes to `/v1/events` SSE stream and invalidates affected React Query
- * caches automatically when background jobs or records change.
+ * caches automatically when background jobs, AI models, or records change.
  */
 export function useStudioEventStream(enabled: boolean): void {
   useEffect(() => {
@@ -246,6 +367,11 @@ export function useStudioEventStream(enabled: boolean): void {
           void queryClient.invalidateQueries({ queryKey: ['items'] });
         } else if (event.type === 'journal_added') {
           void queryClient.invalidateQueries({ queryKey: queryKeys.journal });
+        } else if (event.type === 'model_updated') {
+          void queryClient.invalidateQueries({ queryKey: queryKeys.models });
+          void queryClient.invalidateQueries({ queryKey: queryKeys.engines });
+        } else if (event.type === 'ai_run_completed') {
+          void queryClient.invalidateQueries({ queryKey: queryKeys.aiRuns });
         }
       } catch {
         // Ignore malformed or keep-alive payloads.

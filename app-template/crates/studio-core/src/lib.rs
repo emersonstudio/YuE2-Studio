@@ -1,4 +1,4 @@
-//! Core domain contracts and runtime configuration shared between the desktop
+//! Core domain contracts and AI capability routing shared between the desktop
 //! shell and the local Axum service.
 //!
 //! Keep this crate free of HTTP, UI, and desktop framework dependencies so it
@@ -18,18 +18,29 @@ pub const APP_NAME: &str = "Studio Template";
 /// Default loopback TCP port for the embedded Axum service.
 pub const DEFAULT_SERVER_PORT: u16 = 8891;
 
+/// Default loopback URL for an optional local OpenAI-compatible server
+/// (for example `llama.cpp` `llama-server`, Ollama, or LM Studio).
+pub const DEFAULT_LOCAL_OPENAI_URL: &str = "http://127.0.0.1:8080/v1";
+
 /// Environment variable overriding the loopback TCP port.
 pub const PORT_ENV_VAR: &str = "STUDIO_PORT";
 
 /// Environment variable overriding the root runtime data directory.
 pub const DATA_ROOT_ENV_VAR: &str = "STUDIO_DATA_ROOT";
 
-/// Where a capability executes: locally on the user's machine or via a remote provider.
+/// Environment variable overriding where local AI model weights are stored.
+pub const MODELS_ROOT_ENV_VAR: &str = "STUDIO_MODELS_ROOT";
+
+/// Where an AI capability executes:
+/// - `Local`: built-in or managed native local engine adapter
+/// - `LocalOpenAi`: local OpenAI-compatible runtime (llama.cpp server, Ollama, LM Studio)
+/// - `OpenRouter`: remote cloud multi-model gateway (model ID stays in config/settings)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutionMode {
     Local,
-    Remote,
+    LocalOpenAi,
+    OpenRouter,
 }
 
 /// Capability-level provider routing entry.
@@ -42,9 +53,9 @@ pub struct ProviderSelection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_engine: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remote_provider: Option<String>,
+    pub local_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remote_model: Option<String>,
+    pub openrouter_model: Option<String>,
 }
 
 /// Persisted application settings shared between the backend and frontend.
@@ -54,7 +65,13 @@ pub struct StudioSettings {
     pub language: String,
     pub theme: String,
     pub telemetry_enabled: bool,
+    #[serde(default = "default_local_openai_url")]
+    pub local_openai_base_url: String,
     pub provider_selections: Vec<ProviderSelection>,
+}
+
+fn default_local_openai_url() -> String {
+    DEFAULT_LOCAL_OPENAI_URL.into()
 }
 
 impl Default for StudioSettings {
@@ -64,42 +81,80 @@ impl Default for StudioSettings {
             language: "en".into(),
             theme: "dark".into(),
             telemetry_enabled: false,
+            local_openai_base_url: DEFAULT_LOCAL_OPENAI_URL.into(),
             provider_selections: vec![
                 ProviderSelection {
-                    capability: "primary_processing".into(),
+                    capability: "text_generation".into(),
                     mode: ExecutionMode::Local,
-                    local_engine: Some("native-worker".into()),
-                    remote_provider: None,
-                    remote_model: None,
+                    local_engine: Some("local-runtime".into()),
+                    local_model: Some("local-llm-light-q4".into()),
+                    openrouter_model: None,
                 },
                 ProviderSelection {
-                    capability: "text_assistant".into(),
-                    mode: ExecutionMode::Remote,
+                    capability: "embeddings".into(),
+                    mode: ExecutionMode::Local,
+                    local_engine: Some("local-runtime".into()),
+                    local_model: Some("local-embed-int8".into()),
+                    openrouter_model: None,
+                },
+                ProviderSelection {
+                    capability: "vision".into(),
+                    mode: ExecutionMode::OpenRouter,
                     local_engine: None,
-                    remote_provider: Some("open_router".into()),
-                    remote_model: None,
+                    local_model: None,
+                    openrouter_model: None,
                 },
                 ProviderSelection {
-                    capability: "document_indexing".into(),
+                    capability: "speech_to_text".into(),
                     mode: ExecutionMode::Local,
-                    local_engine: Some("sqlite-fts".into()),
-                    remote_provider: None,
-                    remote_model: None,
+                    local_engine: Some("onnx-asr".into()),
+                    local_model: Some("local-asr-int8".into()),
+                    openrouter_model: None,
                 },
             ],
         }
     }
 }
 
-/// Descriptor exposed by every local or remote adapter before it reaches the UI.
+/// Install lifecycle state exposed by every local engine or model adapter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallState {
+    NotInstalled,
+    Installing,
+    Installed,
+    Error,
+}
+
+/// Metadata every AI engine adapter must expose before reaching the UI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EngineDescriptor {
     pub id: String,
     pub display_name: String,
+    pub runtime_kind: String,
     pub capabilities: Vec<String>,
     pub execution_mode: ExecutionMode,
+    pub install_state: InstallState,
     pub installed: bool,
     pub ready: bool,
+    pub supports_streaming: bool,
+    pub supports_cancellation: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_model_id: Option<String>,
+}
+
+/// Declarative entry from `config/model-catalog.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelCatalogEntry {
+    pub id: String,
+    pub display_name: String,
+    pub engine_id: String,
+    pub capability: String,
+    pub format: String,
+    pub tier: String,
+    pub size_mb: u64,
+    pub min_vram_gb: f64,
+    pub description: String,
 }
 
 /// Parse an optional port override string, rejecting port 0 so clients and
@@ -129,5 +184,7 @@ mod tests {
         let encoded = serde_json::to_string(&settings).expect("serialize settings");
         let decoded: StudioSettings = serde_json::from_str(&encoded).expect("deserialize settings");
         assert_eq!(decoded, settings);
+        assert_eq!(decoded.local_openai_base_url, DEFAULT_LOCAL_OPENAI_URL);
+        assert_eq!(decoded.provider_selections.len(), 4);
     }
 }

@@ -3,8 +3,11 @@
 //! Embedded directly inside the Tauri desktop shell via [`serve_on_port`], and
 //! also runnable as a standalone binary for development or headless workflows.
 
+pub mod ai;
+pub mod credentials;
 pub mod db;
 pub mod error;
+pub mod hardware;
 pub mod jobs;
 pub mod models;
 pub mod resources;
@@ -16,7 +19,7 @@ use anyhow::Context;
 use axum::{
     Router,
     http::{HeaderValue, Method},
-    routing::{get, post},
+    routing::{delete, get, post, put},
 };
 use studio_core::{
     DEFAULT_SERVER_PORT, PORT_ENV_VAR, parse_configured_port, paths::RuntimePaths,
@@ -24,7 +27,7 @@ use studio_core::{
 use tokio::sync::broadcast;
 use tower_http::cors::{Any, CorsLayer};
 
-use crate::{db::Store, jobs::JobManager, models::StudioEvent};
+use crate::{ai::AiService, db::Store, jobs::JobManager, models::StudioEvent};
 
 pub const DEFAULT_PORT: u16 = DEFAULT_SERVER_PORT;
 
@@ -33,6 +36,7 @@ pub struct AppState {
     pub store: Store,
     pub paths: RuntimePaths,
     pub jobs: JobManager,
+    pub ai: AiService,
     pub events: broadcast::Sender<StudioEvent>,
 }
 
@@ -45,10 +49,12 @@ impl AppState {
     pub fn from_store(store: Store, paths: RuntimePaths) -> Self {
         let (events, _) = broadcast::channel(128);
         let jobs = JobManager::new(events.clone());
+        let ai = AiService::new(store.clone(), paths.clone(), events.clone());
         Self {
             store,
             paths,
             jobs,
+            ai,
             events,
         }
     }
@@ -77,6 +83,28 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(routes::health))
         .route("/v1/system/resources", get(routes::system_resources))
+        // AI models, local/cloud engines, hardware & inference
+        .route("/v1/ai/hardware", get(routes::ai_hardware))
+        .route("/v1/ai/engines", get(routes::ai_engines))
+        .route("/v1/ai/models", get(routes::ai_models))
+        .route("/v1/ai/models/{id}/install", post(routes::ai_install_model))
+        .route(
+            "/v1/ai/models/{id}/cancel",
+            post(routes::ai_cancel_model_install),
+        )
+        .route("/v1/ai/models/{id}", delete(routes::ai_uninstall_model))
+        .route("/v1/ai/credentials", get(routes::ai_credentials_status))
+        .route(
+            "/v1/ai/credentials/openrouter",
+            put(routes::ai_set_openrouter_key),
+        )
+        .route(
+            "/v1/ai/credentials/local-openai",
+            put(routes::ai_set_local_openai_key),
+        )
+        .route("/v1/ai/runs", get(routes::ai_list_runs))
+        .route("/v1/ai/infer", post(routes::ai_infer))
+        // Workspace CRUD, settings, journal, background jobs, SSE
         .route("/v1/items", get(routes::list_items).post(routes::create_item))
         .route(
             "/v1/items/{id}",
@@ -116,8 +144,9 @@ pub async fn serve_on_port(port: u16) -> anyhow::Result<()> {
         .with_context(|| format!("bind studio-server on {addr}"))?;
 
     eprintln!(
-        "[studio-server] listening on http://{addr} (data_dir={})",
-        paths.data_root.display()
+        "[studio-server] listening on http://{addr} (data_dir={}, models_dir={})",
+        paths.data_root.display(),
+        paths.models_dir.display()
     );
 
     axum::serve(listener, app)

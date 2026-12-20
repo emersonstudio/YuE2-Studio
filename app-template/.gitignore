@@ -2,6 +2,8 @@ target/
 node_modules/
 dist/
 data/
+models/
+*-api-key
 .env
 .env.*
 !.env.example

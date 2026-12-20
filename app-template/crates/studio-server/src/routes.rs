@@ -10,20 +10,24 @@ use axum::{
 };
 use futures_util::stream::Stream;
 use serde::Deserialize;
-use studio_core::{APP_ID, APP_NAME, EngineDescriptor, ExecutionMode, StudioSettings};
+use studio_core::{APP_ID, APP_NAME, EngineDescriptor, StudioSettings};
 use tokio_stream::{StreamExt, wrappers::BroadcastStream};
 
 use crate::{
     AppState,
+    credentials::{self, CredentialsStatus, ProviderCredentialStatus},
     error::AppError,
+    hardware::{self, HardwareProfile},
     models::{
-        BackgroundJob, CreateItemRequest, CreateJournalRequest, HealthResponse, JournalEntry,
-        ListItemsQuery, StartJobRequest, StudioEvent, UpdateItemRequest, WorkspaceItem,
+        AiInferRequest, AiRunRecord, BackgroundJob, CreateItemRequest, CreateJournalRequest,
+        HealthResponse, JournalEntry, ListItemsQuery, ModelStatusView, SetCredentialRequest,
+        StartJobRequest, StudioEvent, UpdateItemRequest, WorkspaceItem,
     },
     resources::{self, ResourceResponse},
 };
 
 pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
+    let engines = state.ai.list_engines().await.unwrap_or_default();
     Json(HealthResponse {
         status: "ok".into(),
         app: APP_ID.into(),
@@ -33,14 +37,8 @@ pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
         db_ready: state.store.is_healthy(),
         portable: state.paths.portable,
         data_dir: state.paths.data_root.display().to_string(),
-        engines: vec![EngineDescriptor {
-            id: "native-worker".into(),
-            display_name: "Built-in Native Worker".into(),
-            capabilities: vec!["primary_processing".into(), "document_indexing".into()],
-            execution_mode: ExecutionMode::Local,
-            installed: true,
-            ready: true,
-        }],
+        models_dir: state.paths.models_dir.display().to_string(),
+        engines,
     })
 }
 
@@ -57,6 +55,93 @@ pub async fn system_resources() -> Json<ResourceResponse> {
         poll_interval_ms: 2_500,
         resources: snapshot,
     })
+}
+
+pub async fn ai_hardware() -> Json<HardwareProfile> {
+    let profile = tokio::task::spawn_blocking(hardware::detect)
+        .await
+        .unwrap_or_else(|_| hardware::detect());
+    Json(profile)
+}
+
+pub async fn ai_engines(State(state): State<AppState>) -> Result<Json<Vec<EngineDescriptor>>, AppError> {
+    Ok(Json(state.ai.list_engines().await?))
+}
+
+pub async fn ai_models(State(state): State<AppState>) -> Result<Json<Vec<ModelStatusView>>, AppError> {
+    Ok(Json(state.ai.list_models().await?))
+}
+
+pub async fn ai_install_model(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<ModelStatusView>), AppError> {
+    let view = state.ai.install_model(&id).await?;
+    Ok((StatusCode::ACCEPTED, Json(view)))
+}
+
+pub async fn ai_cancel_model_install(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, AppError> {
+    state.ai.cancel_model_install(&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn ai_uninstall_model(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, AppError> {
+    state.ai.uninstall_model(&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn ai_credentials_status(State(state): State<AppState>) -> Json<CredentialsStatus> {
+    Json(credentials::status(&state.paths.data_root))
+}
+
+pub async fn ai_set_openrouter_key(
+    State(state): State<AppState>,
+    Json(request): Json<SetCredentialRequest>,
+) -> Result<Json<ProviderCredentialStatus>, AppError> {
+    let status = credentials::store_openrouter_key(
+        &state.paths.data_root,
+        request.api_key.as_deref(),
+    )
+    .map_err(|err| AppError::BadRequest(err.to_string()))?;
+    Ok(Json(status))
+}
+
+pub async fn ai_set_local_openai_key(
+    State(state): State<AppState>,
+    Json(request): Json<SetCredentialRequest>,
+) -> Result<Json<ProviderCredentialStatus>, AppError> {
+    let status = credentials::store_local_openai_key(
+        &state.paths.data_root,
+        request.api_key.as_deref(),
+    )
+    .map_err(|err| AppError::BadRequest(err.to_string()))?;
+    Ok(Json(status))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct LimitQuery {
+    pub limit: Option<usize>,
+}
+
+pub async fn ai_list_runs(
+    State(state): State<AppState>,
+    Query(query): Query<LimitQuery>,
+) -> Result<Json<Vec<AiRunRecord>>, AppError> {
+    Ok(Json(state.store.list_ai_runs(query.limit.unwrap_or(50))?))
+}
+
+pub async fn ai_infer(
+    State(state): State<AppState>,
+    Json(request): Json<AiInferRequest>,
+) -> Result<Json<AiRunRecord>, AppError> {
+    let run = state.ai.infer(request).await?;
+    Ok(Json(run))
 }
 
 pub async fn list_items(
@@ -144,14 +229,9 @@ pub async fn update_settings(
     Ok(Json(saved))
 }
 
-#[derive(Debug, Default, Deserialize)]
-pub struct JournalQuery {
-    pub limit: Option<usize>,
-}
-
 pub async fn list_journal(
     State(state): State<AppState>,
-    Query(query): Query<JournalQuery>,
+    Query(query): Query<LimitQuery>,
 ) -> Result<Json<Vec<JournalEntry>>, AppError> {
     let entries = state.store.list_journal(query.limit.unwrap_or(100))?;
     Ok(Json(entries))

@@ -1,44 +1,47 @@
 {
   "schema_version": 1,
+  "providers": {
+    "local_openai": {
+      "default_base_url": "http://127.0.0.1:8080/v1",
+      "description": "Any local OpenAI-compatible native server (e.g., llama.cpp llama-server, Ollama, LM Studio)."
+    },
+    "open_router": {
+      "base_url": "https://openrouter.ai/api/v1",
+      "description": "Cloud multi-model gateway. Configure model IDs below or in Settings; API key lives server-side only."
+    }
+  },
   "capabilities": [
     {
-      "id": "primary_processing",
-      "label": "Primary Processing",
+      "id": "text_generation",
+      "label": "Text & Chat LLM",
       "default_mode": "local",
-      "local_engines": [
-        {
-          "id": "native-worker",
-          "display_name": "Built-in Native Worker",
-          "description": "Local multi-threaded Rust background processor."
-        }
-      ],
-      "remote_models": []
+      "local_engine": "local-runtime",
+      "local_openai_model": null,
+      "openrouter_model": null
     },
     {
-      "id": "text_assistant",
-      "label": "Text Assistant",
-      "default_mode": "remote",
-      "local_engines": [],
-      "remote_models": [
-        {
-          "id": "configured-via-provider",
-          "provider": "open_router",
-          "display_name": "Remote LLM (configure model ID here)"
-        }
-      ]
+      "id": "embeddings",
+      "label": "Semantic Embeddings",
+      "default_mode": "local",
+      "local_engine": "local-runtime",
+      "local_openai_model": null,
+      "openrouter_model": null
     },
     {
-      "id": "document_indexing",
-      "label": "Document Indexing",
+      "id": "vision",
+      "label": "Vision & Multimodal",
+      "default_mode": "open_router",
+      "local_engine": null,
+      "local_openai_model": null,
+      "openrouter_model": null
+    },
+    {
+      "id": "speech_to_text",
+      "label": "Speech to Text (ASR)",
       "default_mode": "local",
-      "local_engines": [
-        {
-          "id": "sqlite-fts",
-          "display_name": "SQLite Local Index",
-          "description": "Zero-dependency local full-text search."
-        }
-      ],
-      "remote_models": []
+      "local_engine": "onnx-asr",
+      "local_openai_model": null,
+      "openrouter_model": null
     }
   ]
 }

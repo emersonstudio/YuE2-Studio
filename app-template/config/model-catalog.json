@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "models": [
+    {
+      "id": "local-llm-light-q4",
+      "display_name": "Local LLM — Light (Q4_K_M)",
+      "engine_id": "local-runtime",
+      "capability": "text_generation",
+      "format": "gguf",
+      "tier": "light",
+      "size_mb": 2400,
+      "min_vram_gb": 4.0,
+      "description": "Compact quantized GGUF profile for laptops, integrated GPUs, or CPU fallback."
+    },
+    {
+      "id": "local-llm-balanced-q4",
+      "display_name": "Local LLM — Balanced (Q4_K_M)",
+      "engine_id": "local-runtime",
+      "capability": "text_generation",
+      "format": "gguf",
+      "tier": "balanced",
+      "size_mb": 4900,
+      "min_vram_gb": 8.0,
+      "description": "General-purpose local assistant profile for 8 GB+ VRAM GPUs."
+    },
+    {
+      "id": "local-llm-quality-q8",
+      "display_name": "Local LLM — High Precision (Q8_0)",
+      "engine_id": "local-runtime",
+      "capability": "text_generation",
+      "format": "gguf",
+      "tier": "quality",
+      "size_mb": 8800,
+      "min_vram_gb": 12.0,
+      "description": "High-precision local quantization for 12 GB+ VRAM workstations."
+    },
+    {
+      "id": "local-embed-int8",
+      "display_name": "Local Embeddings (INT8 ONNX)",
+      "engine_id": "local-runtime",
+      "capability": "embeddings",
+      "format": "onnx",
+      "tier": "light",
+      "size_mb": 140,
+      "min_vram_gb": 1.0,
+      "description": "Fast local semantic vector index model running on CPU or GPU."
+    },
+    {
+      "id": "local-asr-int8",
+      "display_name": "Local Speech-to-Text (INT8 ONNX)",
+      "engine_id": "onnx-asr",
+      "capability": "speech_to_text",
+      "format": "onnx",
+      "tier": "light",
+      "size_mb": 460,
+      "min_vram_gb": 2.0,
+      "description": "Offline transcription profile via native ONNX / whisper.cpp adapter."
+    }
+  ]
+}

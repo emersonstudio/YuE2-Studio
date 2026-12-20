@@ -4,7 +4,9 @@ import { Menu } from 'lucide-react';
 import { I18nProvider, useI18n } from './context/I18nContext';
 import { ResponsiveProvider, useResponsive } from './context/ResponsiveContext';
 import { ThemeProvider } from './context/ThemeContext';
+import { AiPlaygroundView } from './components/AiPlaygroundView';
 import { JournalView } from './components/JournalView';
+import { ModelsView } from './components/ModelsView';
 import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
 import { StudioOffline } from './components/StudioOffline';
@@ -22,7 +24,7 @@ import type { ViewId } from './types';
 const StudioShell: React.FC = () => {
   const { t } = useI18n();
   const { isMobile } = useResponsive();
-  const [view, setView] = useState<ViewId>('workspace');
+  const [view, setView] = useState<ViewId>('ai');
   const [sidebarOpen, setSidebarOpen] = useState(!isMobile);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -65,6 +67,10 @@ const StudioShell: React.FC = () => {
 
         {offline ? (
           <StudioOffline />
+        ) : view === 'ai' ? (
+          <AiPlaygroundView onNotify={setToast} onOpenSettings={() => setSettingsOpen(true)} />
+        ) : view === 'models' ? (
+          <ModelsView onNotify={setToast} />
         ) : view === 'workspace' ? (
           <WorkspaceView onNotify={setToast} />
         ) : (
