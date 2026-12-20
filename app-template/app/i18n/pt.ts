@@ -1,0 +1,106 @@
+import type { TranslationDict } from './en';
+
+export const pt: TranslationDict = {
+  appName: 'Studio Template',
+  appTagline: 'Workspace Desktop Nativo',
+  portableEdition: 'Portátil',
+
+  // Navigation
+  navWorkspace: 'Workspace',
+  navJournal: 'Diário',
+  collapseSidebar: 'Recolher barra lateral',
+  expandSidebar: 'Expandir barra lateral',
+  lightMode: 'Modo claro',
+  darkMode: 'Modo escuro',
+  settings: 'Configurações',
+
+  // Status & resources
+  serviceReady: 'Serviço local pronto',
+  serviceConnecting: 'Conectando ao serviço',
+  serviceUnavailable: 'Serviço indisponível',
+  databaseReady: 'SQLite pronto',
+  databaseOffline: 'SQLite offline',
+  systemResources: 'Recursos do sistema',
+  studioProcess: 'Processo do studio',
+  popOutMonitor: 'Destacar monitor de recursos',
+  dockMonitor: 'Acoplar monitor de recursos',
+
+  // Offline screen
+  offlineTitle: 'Serviço local offline',
+  offlineBody: 'O serviço embarcado Rust/Axum não está respondendo em loopback. Inicie o serviço ou tente reconectar.',
+  offlineRetrying: 'Tentando reconectar automaticamente',
+  offlineElapsed: '{seconds}s decorridos',
+  offlineRestartDesktop: 'Reiniciar serviço local',
+  offlineRetry: 'Tentar novamente',
+
+  // Workspace view
+  workspaceTitle: 'Itens do Workspace',
+  workspaceSubtitle: 'CRUD persistido em SQLite com API Axum local e Server-Sent Events.',
+  newItem: 'Novo item',
+  searchPlaceholder: 'Buscar itens por título, resumo ou tag...',
+  filterAll: 'Todos',
+  filterDraft: 'Rascunho',
+  filterActive: 'Ativo',
+  filterArchived: 'Arquivado',
+  emptyItemsTitle: 'Nenhum item no workspace',
+  emptyItemsBody: 'Crie o primeiro item para validar o banco SQLite local e o diário em tempo real.',
+  itemTitleLabel: 'Título',
+  itemTitlePlaceholder: 'ex.: Especificação da arquitetura',
+  itemSummaryLabel: 'Resumo',
+  itemSummaryPlaceholder: 'Descrição curta ou anotações...',
+  itemStatusLabel: 'Status',
+  itemTagsLabel: 'Tags (separadas por vírgula)',
+  itemTagsPlaceholder: 'rust, tauri, ui',
+  createAction: 'Criar item',
+  saveChanges: 'Salvar alterações',
+  deleteItem: 'Excluir item',
+  deleteConfirmTitle: 'Excluir este item?',
+  deleteConfirmMessage: 'Isso remove permanentemente o item selecionado do banco SQLite local.',
+  selectItemPrompt: 'Selecione um item para visualizar ou editar seus detalhes.',
+  itemCreated: 'Item criado no workspace.',
+  itemUpdated: 'Item atualizado com sucesso.',
+  itemDeleted: 'Item removido do workspace.',
+
+  // Background jobs
+  jobsTitle: 'Tarefas em Segundo Plano',
+  startSampleJob: 'Executar tarefa de exemplo',
+  cancelJob: 'Cancelar tarefa',
+  noJobsYet: 'Nenhuma tarefa iniciada ainda.',
+  jobStarted: 'Tarefa em segundo plano iniciada.',
+  jobCancelled: 'Tarefa cancelada.',
+
+  // Journal view
+  journalTitle: 'Diário de Atividades',
+  journalSubtitle: 'Histórico limitado armazenado em SQLite e atualizado via eventos em tempo real.',
+  journalEmpty: 'Nenhum registro no diário ainda.',
+  journalNotePlaceholder: 'Adicione uma anotação manual ao diário...',
+  journalAddAction: 'Registrar nota',
+  journalAdded: 'Registro adicionado ao diário.',
+
+  // Settings modal
+  settingsTitle: 'Configurações do Studio',
+  settingsGeneralTab: 'Geral',
+  settingsProvidersTab: 'Provedores',
+  settingsRuntimeTab: 'Runtime',
+  displayNameLabel: 'Nome de exibição',
+  displayNameHint: 'Exibido no rodapé da barra lateral e no perfil local.',
+  languageLabel: 'Idioma da interface',
+  themeLabel: 'Aparência',
+  telemetryLabel: 'Diagnóstico anônimo',
+  telemetryHint: 'Desativado por padrão em aplicativos desktop locais.',
+  providersNotice: 'O roteamento por capacidade permite que cada recurso execute localmente ou via provedor remoto definido em config/provider-profiles.json.',
+  executionModeLocal: 'Motor local',
+  executionModeRemote: 'Provedor remoto',
+  runtimeDataDir: 'Diretório de dados',
+  runtimeVersion: 'Versão do serviço',
+  runtimeMode: 'Modo de execução',
+  settingsSaved: 'Configurações salvas no SQLite.',
+
+  // Generic actions
+  cancel: 'Cancelar',
+  close: 'Fechar',
+  delete: 'Excluir',
+  save: 'Salvar',
+  technicalDetails: 'Detalhes técnicos',
+  closeNotification: 'Fechar notificação',
+};

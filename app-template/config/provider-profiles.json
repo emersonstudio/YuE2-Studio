@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "capabilities": [
+    {
+      "id": "primary_processing",
+      "label": "Primary Processing",
+      "default_mode": "local",
+      "local_engines": [
+        {
+          "id": "native-worker",
+          "display_name": "Built-in Native Worker",
+          "description": "Local multi-threaded Rust background processor."
+        }
+      ],
+      "remote_models": []
+    },
+    {
+      "id": "text_assistant",
+      "label": "Text Assistant",
+      "default_mode": "remote",
+      "local_engines": [],
+      "remote_models": [
+        {
+          "id": "configured-via-provider",
+          "provider": "open_router",
+          "display_name": "Remote LLM (configure model ID here)"
+        }
+      ]
+    },
+    {
+      "id": "document_indexing",
+      "label": "Document Indexing",
+      "default_mode": "local",
+      "local_engines": [
+        {
+          "id": "sqlite-fts",
+          "display_name": "SQLite Local Index",
+          "description": "Zero-dependency local full-text search."
+        }
+      ],
+      "remote_models": []
+    }
+  ]
+}

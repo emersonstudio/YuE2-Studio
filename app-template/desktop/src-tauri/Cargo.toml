@@ -1,0 +1,33 @@
+[package]
+name = "studio-template-desktop"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Native Tauri 2 desktop shell embedding the local Axum studio service"
+
+[lib]
+name = "studio_template_desktop"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde_json = "1.0"
+studio-core = { path = "../../crates/studio-core" }
+studio-server = { path = "../../crates/studio-server" }
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-window-state = "2"
+tokio = { version = "1.44", features = ["rt-multi-thread", "time"] }
+
+# Keep the desktop shell isolated from the core Rust workspace so Tauri
+# packaging dependencies do not leak into headless backend crates.
+[workspace]
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
