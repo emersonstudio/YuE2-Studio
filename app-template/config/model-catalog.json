@@ -3,47 +3,55 @@
   "models": [
     {
       "id": "local-llm-light-q4",
-      "display_name": "Local LLM — Light (Q4_K_M)",
-      "engine_id": "local-runtime",
+      "display_name": "Local LLM — Light (Q4_K_M GGUF)",
+      "engine_id": "local-llama",
       "capability": "text_generation",
       "format": "gguf",
+      "filename": "local-llm-light-q4.gguf",
+      "download_url": null,
       "tier": "light",
       "size_mb": 2400,
       "min_vram_gb": 4.0,
-      "description": "Compact quantized GGUF profile for laptops, integrated GPUs, or CPU fallback."
+      "description": "Compact 3B-4B quantized GGUF model for laptops, integrated GPUs, or CPU inference. Set download_url to a direct GGUF URL or drop any .gguf file into data/models/."
     },
     {
       "id": "local-llm-balanced-q4",
-      "display_name": "Local LLM — Balanced (Q4_K_M)",
-      "engine_id": "local-runtime",
+      "display_name": "Local LLM — Balanced (Q4_K_M GGUF)",
+      "engine_id": "local-llama",
       "capability": "text_generation",
       "format": "gguf",
+      "filename": "local-llm-balanced-q4.gguf",
+      "download_url": null,
       "tier": "balanced",
       "size_mb": 4900,
       "min_vram_gb": 8.0,
-      "description": "General-purpose local assistant profile for 8 GB+ VRAM GPUs."
+      "description": "General-purpose 7B-8B local GGUF profile for 8 GB+ VRAM GPUs."
     },
     {
       "id": "local-llm-quality-q8",
-      "display_name": "Local LLM — High Precision (Q8_0)",
-      "engine_id": "local-runtime",
+      "display_name": "Local LLM — High Precision (Q8_0 GGUF)",
+      "engine_id": "local-llama",
       "capability": "text_generation",
       "format": "gguf",
+      "filename": "local-llm-quality-q8.gguf",
+      "download_url": null,
       "tier": "quality",
       "size_mb": 8800,
       "min_vram_gb": 12.0,
       "description": "High-precision local quantization for 12 GB+ VRAM workstations."
     },
     {
-      "id": "local-embed-int8",
-      "display_name": "Local Embeddings (INT8 ONNX)",
-      "engine_id": "local-runtime",
+      "id": "local-embed-q8",
+      "display_name": "Local Embeddings (GGUF / ONNX)",
+      "engine_id": "local-llama",
       "capability": "embeddings",
-      "format": "onnx",
+      "format": "gguf",
+      "filename": "local-embed-q8.gguf",
+      "download_url": null,
       "tier": "light",
       "size_mb": 140,
       "min_vram_gb": 1.0,
-      "description": "Fast local semantic vector index model running on CPU or GPU."
+      "description": "Fast local semantic embeddings running offline on CPU or GPU."
     },
     {
       "id": "local-asr-int8",
@@ -51,10 +59,12 @@
       "engine_id": "onnx-asr",
       "capability": "speech_to_text",
       "format": "onnx",
+      "filename": "local-asr-int8.onnx",
+      "download_url": null,
       "tier": "light",
       "size_mb": 460,
       "min_vram_gb": 2.0,
-      "description": "Offline transcription profile via native ONNX / whisper.cpp adapter."
+      "description": "Offline speech transcription profile via native ONNX / whisper.cpp adapter."
     }
   ]
 }

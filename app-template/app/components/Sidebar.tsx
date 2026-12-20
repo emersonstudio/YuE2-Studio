@@ -13,8 +13,8 @@ import {
 import { useI18n } from '../context/I18nContext';
 import { useTheme } from '../context/ThemeContext';
 import {
-  useAiCredentials,
   useAiModels,
+  useLocalRuntimeStatus,
   useStudioHealth,
   useStudioSettings,
 } from '../services/queryClient';
@@ -52,17 +52,24 @@ const StatusLine: React.FC<{ active: boolean; pending?: boolean; label: string }
 const ServiceWidget: React.FC<{ isOpen: boolean }> = ({ isOpen }) => {
   const { t } = useI18n();
   const health = useStudioHealth();
-  const credentials = useAiCredentials();
+  const local = useLocalRuntimeStatus();
   const ready = health.data?.status === 'ok';
   const dbReady = health.data?.db_ready === true;
-  const openRouterConfigured = credentials.data?.openrouter.configured === true;
+  const localRunning = local.data?.running === true && local.data?.ready === true;
+  const localAvailable =
+    Boolean(local.data?.binary_path) && (local.data?.discovered_models.length ?? 0) > 0;
+  const localLabel = localRunning
+    ? t('localModelRunningBadge', { model: local.data?.active_model_name ?? 'GGUF' })
+    : localAvailable
+      ? t('localModelReadyBadge')
+      : t('localModelStoppedBadge');
   const unreachable = health.isError;
 
   if (!isOpen) {
     return (
       <div
         className="flex w-full justify-center py-2"
-        title={unreachable ? t('serviceUnavailable') : ready ? t('serviceReady') : t('serviceConnecting')}
+        title={unreachable ? t('serviceUnavailable') : `${t('serviceReady')} · ${localLabel}`}
       >
         <span
           className={`h-2 w-2 rounded-full ${
@@ -97,10 +104,7 @@ const ServiceWidget: React.FC<{ isOpen: boolean }> = ({ isOpen }) => {
         pending={!ready && !unreachable}
         label={dbReady ? t('databaseReady') : t('databaseOffline')}
       />
-      <StatusLine
-        active={openRouterConfigured}
-        label={openRouterConfigured ? t('openRouterConfigured') : t('openRouterNotConfigured')}
-      />
+      <StatusLine active={localRunning || localAvailable} label={localLabel} />
     </div>
   );
 };

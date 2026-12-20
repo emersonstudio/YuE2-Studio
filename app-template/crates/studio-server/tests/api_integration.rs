@@ -191,7 +191,29 @@ async fn settings_persist_and_background_jobs_support_cancellation() {
 
 #[tokio::test]
 async fn ai_models_install_credentials_and_inference_flow() {
-    let (app, _dir) = test_app();
+    let (app, dir) = test_app();
+
+    // Place a local .gguf file in data/models/ and confirm /v1/ai/local/status discovers it
+    let gguf_dir = dir.path().join("models").join("local-llama");
+    std::fs::create_dir_all(&gguf_dir).unwrap();
+    std::fs::write(gguf_dir.join("qwen-local.gguf"), b"GGUF-test-weights").unwrap();
+
+    let local_status = json_body(
+        app.clone()
+            .oneshot(
+                Request::get("/v1/ai/local/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(local_status["discovered_models"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        local_status["discovered_models"][0]["name"],
+        "qwen-local.gguf"
+    );
 
     // Hardware & catalog discovery
     let hw_res = app
@@ -212,7 +234,7 @@ async fn ai_models_install_credentials_and_inference_flow() {
     let models = json_body(models_res).await;
     assert!(models.as_array().unwrap().len() >= 3);
 
-    // Install local model and wait for completion
+    // Install catalog model and wait for completion
     let install_res = app
         .clone()
         .oneshot(
@@ -226,7 +248,7 @@ async fn ai_models_install_credentials_and_inference_flow() {
         .unwrap();
     assert_eq!(install_res.status(), StatusCode::ACCEPTED);
 
-    tokio::time::sleep(Duration::from_millis(900)).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
 
     let models_after = json_body(
         app.clone()
@@ -243,7 +265,55 @@ async fn ai_models_install_credentials_and_inference_flow() {
         .unwrap();
     assert_eq!(light["install_state"], "installed");
 
-    // Local inference persists run to SQLite
+    // Spin up a real loopback stub mimicking local llama-server / Ollama /v1/chat/completions
+    let fake_llama = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(|| async {
+            axum::Json(json!({
+                "choices": [{
+                    "message": { "role": "assistant", "content": "Hello from local model!" }
+                }]
+            }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, fake_llama).await;
+    });
+
+    // Point settings.local_openai_base_url at our loopback model server while keeping mode = local
+    let put_settings = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/v1/settings")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "display_name": "Local Studio",
+                        "language": "en",
+                        "theme": "dark",
+                        "telemetry_enabled": false,
+                        "local_context_size": 4096,
+                        "local_openai_base_url": format!("http://{addr}/v1"),
+                        "provider_selections": [{
+                            "capability": "text_generation",
+                            "mode": "local",
+                            "local_engine": "local-llama",
+                            "local_model": "qwen-local.gguf"
+                        }]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put_settings.status(), StatusCode::OK);
+
+    // Local inference talks over HTTP to the local model endpoint and persists run to SQLite
     let infer_res = app
         .clone()
         .oneshot(
@@ -265,7 +335,7 @@ async fn ai_models_install_credentials_and_inference_flow() {
     assert_eq!(infer_res.status(), StatusCode::OK);
     let run = json_body(infer_res).await;
     assert_eq!(run["execution_mode"], "local");
-    assert_eq!(run["model_id"], "local-llm-light-q4");
+    assert_eq!(run["response"], "Hello from local model!");
 
     let runs_res = app
         .clone()
@@ -293,7 +363,7 @@ async fn ai_models_install_credentials_and_inference_flow() {
     assert_eq!(cred_body["configured"], true);
     assert!(!cred_body.to_string().contains("sk-secret-local"));
 
-    // Uninstall local model cleanly
+    // Uninstall local catalog model cleanly
     let del_res = app
         .oneshot(
             Request::builder()

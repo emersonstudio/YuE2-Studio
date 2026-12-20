@@ -12,6 +12,7 @@ import type {
   HealthResponse,
   ItemStatus,
   JournalEntry,
+  LocalRuntimeStatus,
   ModelStatusView,
   ProviderCredentialStatus,
   ResourceResponse,
@@ -92,6 +93,7 @@ export const queryKeys = {
   health: ['studio-health'] as const,
   resources: ['studio-resources'] as const,
   hardware: ['ai-hardware'] as const,
+  localRuntime: ['ai-local-runtime'] as const,
   engines: ['ai-engines'] as const,
   models: ['ai-models'] as const,
   credentials: ['ai-credentials'] as const,
@@ -123,6 +125,43 @@ export function useAiHardware() {
     queryKey: queryKeys.hardware,
     queryFn: () => requestJson<HardwareProfile>('/v1/ai/hardware'),
     staleTime: 60_000,
+  });
+}
+
+export function useLocalRuntimeStatus() {
+  return useQuery({
+    queryKey: queryKeys.localRuntime,
+    queryFn: () => requestJson<LocalRuntimeStatus>('/v1/ai/local/status'),
+    refetchInterval: 5_000,
+  });
+}
+
+export function useStartLocalRuntime() {
+  return useMutation({
+    mutationFn: (payload: { model_path?: string; context_size?: number }) =>
+      requestJson<LocalRuntimeStatus>('/v1/ai/local/start', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    onSuccess: (status) => {
+      queryClient.setQueryData(queryKeys.localRuntime, status);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.engines });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.journal });
+    },
+  });
+}
+
+export function useStopLocalRuntime() {
+  return useMutation({
+    mutationFn: () =>
+      requestJson<LocalRuntimeStatus>('/v1/ai/local/stop', {
+        method: 'POST',
+      }),
+    onSuccess: (status) => {
+      queryClient.setQueryData(queryKeys.localRuntime, status);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.engines });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.journal });
+    },
   });
 }
 

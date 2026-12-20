@@ -18,8 +18,11 @@ pub const APP_NAME: &str = "Studio Template";
 /// Default loopback TCP port for the embedded Axum service.
 pub const DEFAULT_SERVER_PORT: u16 = 8891;
 
-/// Default loopback URL for an optional local OpenAI-compatible server
-/// (for example `llama.cpp` `llama-server`, Ollama, or LM Studio).
+/// Default context window size passed to the managed local `llama-server` sidecar.
+pub const DEFAULT_LOCAL_CONTEXT_SIZE: u32 = 4096;
+
+/// Default loopback URL for an optional external local OpenAI-compatible server
+/// (for example Ollama, LM Studio, or a manually started `llama-server`).
 pub const DEFAULT_LOCAL_OPENAI_URL: &str = "http://127.0.0.1:8080/v1";
 
 /// Environment variable overriding the loopback TCP port.
@@ -31,10 +34,16 @@ pub const DATA_ROOT_ENV_VAR: &str = "STUDIO_DATA_ROOT";
 /// Environment variable overriding where local AI model weights are stored.
 pub const MODELS_ROOT_ENV_VAR: &str = "STUDIO_MODELS_ROOT";
 
+/// Environment variable pointing directly to a local `llama-server` binary.
+pub const LLAMA_SERVER_BIN_ENV_VAR: &str = "STUDIO_LLAMA_SERVER_BIN";
+
+/// Environment variable pointing directly to a local `.gguf` model file.
+pub const LOCAL_MODEL_PATH_ENV_VAR: &str = "STUDIO_LOCAL_MODEL_PATH";
+
 /// Where an AI capability executes:
-/// - `Local`: built-in or managed native local engine adapter
-/// - `LocalOpenAi`: local OpenAI-compatible runtime (llama.cpp server, Ollama, LM Studio)
-/// - `OpenRouter`: remote cloud multi-model gateway (model ID stays in config/settings)
+/// - `Local`: managed in-app native runtime (`llama-server` sidecar + local `.gguf` model)
+/// - `LocalOpenAi`: external local OpenAI-compatible runtime (Ollama, LM Studio, custom server)
+/// - `OpenRouter`: optional remote cloud multi-model gateway
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutionMode {
@@ -65,9 +74,19 @@ pub struct StudioSettings {
     pub language: String,
     pub theme: String,
     pub telemetry_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_runtime_binary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_model_path: Option<String>,
+    #[serde(default = "default_local_context_size")]
+    pub local_context_size: u32,
     #[serde(default = "default_local_openai_url")]
     pub local_openai_base_url: String,
     pub provider_selections: Vec<ProviderSelection>,
+}
+
+fn default_local_context_size() -> u32 {
+    DEFAULT_LOCAL_CONTEXT_SIZE
 }
 
 fn default_local_openai_url() -> String {
@@ -81,26 +100,29 @@ impl Default for StudioSettings {
             language: "en".into(),
             theme: "dark".into(),
             telemetry_enabled: false,
+            local_runtime_binary: None,
+            local_model_path: None,
+            local_context_size: DEFAULT_LOCAL_CONTEXT_SIZE,
             local_openai_base_url: DEFAULT_LOCAL_OPENAI_URL.into(),
             provider_selections: vec![
                 ProviderSelection {
                     capability: "text_generation".into(),
                     mode: ExecutionMode::Local,
-                    local_engine: Some("local-runtime".into()),
-                    local_model: Some("local-llm-light-q4".into()),
+                    local_engine: Some("local-llama".into()),
+                    local_model: None,
                     openrouter_model: None,
                 },
                 ProviderSelection {
                     capability: "embeddings".into(),
                     mode: ExecutionMode::Local,
-                    local_engine: Some("local-runtime".into()),
-                    local_model: Some("local-embed-int8".into()),
+                    local_engine: Some("local-llama".into()),
+                    local_model: None,
                     openrouter_model: None,
                 },
                 ProviderSelection {
                     capability: "vision".into(),
-                    mode: ExecutionMode::OpenRouter,
-                    local_engine: None,
+                    mode: ExecutionMode::Local,
+                    local_engine: Some("local-llama".into()),
                     local_model: None,
                     openrouter_model: None,
                 },
@@ -108,7 +130,7 @@ impl Default for StudioSettings {
                     capability: "speech_to_text".into(),
                     mode: ExecutionMode::Local,
                     local_engine: Some("onnx-asr".into()),
-                    local_model: Some("local-asr-int8".into()),
+                    local_model: None,
                     openrouter_model: None,
                 },
             ],
@@ -151,6 +173,9 @@ pub struct ModelCatalogEntry {
     pub engine_id: String,
     pub capability: String,
     pub format: String,
+    pub filename: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_url: Option<String>,
     pub tier: String,
     pub size_mb: u64,
     pub min_vram_gb: f64,
@@ -179,12 +204,17 @@ mod tests {
     }
 
     #[test]
-    fn default_settings_roundtrip_json() {
+    fn default_settings_prefer_local_execution_and_roundtrip_json() {
         let settings = StudioSettings::default();
+        assert!(
+            settings
+                .provider_selections
+                .iter()
+                .all(|s| s.mode == ExecutionMode::Local)
+        );
         let encoded = serde_json::to_string(&settings).expect("serialize settings");
         let decoded: StudioSettings = serde_json::from_str(&encoded).expect("deserialize settings");
         assert_eq!(decoded, settings);
-        assert_eq!(decoded.local_openai_base_url, DEFAULT_LOCAL_OPENAI_URL);
-        assert_eq!(decoded.provider_selections.len(), 4);
+        assert_eq!(decoded.local_context_size, DEFAULT_LOCAL_CONTEXT_SIZE);
     }
 }

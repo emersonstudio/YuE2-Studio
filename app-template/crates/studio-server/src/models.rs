@@ -204,6 +204,14 @@ pub struct AiRunRecord {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct StartLocalRuntimeRequest {
+    #[serde(default)]
+    pub model_path: Option<String>,
+    #[serde(default)]
+    pub context_size: Option<u32>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct SetCredentialRequest {
     pub api_key: Option<String>,

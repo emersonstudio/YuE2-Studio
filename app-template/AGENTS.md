@@ -60,15 +60,20 @@ Every application created from this template uses the exact same native stack:
 
 ---
 
-## 3. Integrating Native Local AI Engines
+## 3. Running Local AI Models (`crates/studio-server/src/local_runtime.rs`)
 
-When replacing the template's reference local adapter (`run_local_adapter` in `crates/studio-server/src/ai.rs`) with a real local AI engine (such as `llama.cpp`, `whisper.cpp`, `onnxruntime`, or a custom C++/CUDA/Vulkan binary):
+Local execution (`ExecutionMode::Local`) is the **default** mode for every capability.
 
-1. **Register the engine in `AiService::list_engines()`** with accurate `id`, `runtime_kind`, `capabilities`, `install_state`, `ready`, `supports_streaming`, and `supports_cancellation`.
-2. **Store model weights exclusively inside `paths.models_dir`** (`<data_root>/models/<engine_id>/<model_id>/`, overridable via `STUDIO_MODELS_ROOT`). Never write weights into the repo or process working directory.
-3. **Verify checksums and emit progress** during downloads in `install_model()`, honoring the `cancelled` `AtomicBool` so users can abort large downloads cleanly.
-4. **Supervise child engine processes cleanly** so shutting down the app never leaves orphaned GPU processes holding VRAM.
-5. **Never fabricate hardware metrics** in `hardware.rs` or `resources.rs`: if GPU or VRAM cannot be measured, return `null` (`None`) and fall back gracefully to CPU/RAM guidance.
+- **Built-in `llama-server` (`llama.cpp`) Sidecar Supervisor**:
+  - `LocalModelRuntime` discovers `llama-server[.exe]` from Settings (`local_runtime_binary`), `STUDIO_LLAMA_SERVER_BIN`, `<models_dir>/runtime/`, or `PATH`.
+  - Automatically scans `<models_dir>/` for `.gguf` model weights (or reads `STUDIO_LOCAL_MODEL_PATH` / `local_model_path`), spawns `llama-server` on a free loopback port, waits for `/health`, logs stderr to `<data_root>/logs/llama-server.log`, and terminates the child process cleanly on `POST /v1/ai/local/stop` and on `Drop`.
+  - If `llama-server` is not installed inside `<models_dir>/runtime/`, `ExecutionMode::Local` can also connect seamlessly to any running loopback OpenAI-compatible local runtime (`settings.local_openai_base_url`, e.g., Ollama or LM Studio).
+- **Adding Custom Native Local Engines** (e.g., `whisper.cpp`, `onnxruntime`, `stable-diffusion.cpp`, CUDA/Vulkan C++ binaries):
+  1. Register the engine in `AiService::list_engines()` with accurate `id`, `runtime_kind`, `capabilities`, `install_state`, `ready`, `supports_streaming`, and `supports_cancellation`.
+  2. Store model weights exclusively inside `paths.models_dir` (`<data_root>/models/<engine_id>/`, overridable via `STUDIO_MODELS_ROOT`). Never write weights into the repository or process working directory.
+  3. Set `download_url` and `filename` in `config/model-catalog.json` to enable streaming `.part` downloads with live SSE progress and cooperative cancellation.
+  4. Supervise child engine processes cleanly so closing the desktop app never leaves orphaned GPU processes holding VRAM.
+  5. Never fabricate hardware metrics in `hardware.rs` or `resources.rs`: if GPU or VRAM cannot be measured, return `null` (`None`).
 
 ---
 

@@ -1,5 +1,15 @@
-import React from 'react';
-import { CheckCircle2, Cpu, Download, HardDrive, Trash2 } from 'lucide-react';
+import React, { useState } from 'react';
+import {
+  CheckCircle2,
+  Cpu,
+  Download,
+  HardDrive,
+  Play,
+  RefreshCw,
+  Square,
+  Terminal,
+  Trash2,
+} from 'lucide-react';
 import { useI18n } from '../context/I18nContext';
 import {
   useAiEngines,
@@ -7,10 +17,20 @@ import {
   useAiModels,
   useCancelAiModelInstall,
   useInstallAiModel,
+  useLocalRuntimeStatus,
+  useStartLocalRuntime,
+  useStopLocalRuntime,
   useStudioHealth,
   useUninstallAiModel,
 } from '../services/queryClient';
-import { CancelWorkButton, PrimaryButton, SecondaryButton, Skeleton } from './kit';
+import {
+  CancelWorkButton,
+  FieldLabel,
+  INPUT_CLASS,
+  PrimaryButton,
+  SecondaryButton,
+  Skeleton,
+} from './kit';
 import type { ToastState } from './Toast';
 
 interface ModelsViewProps {
@@ -20,12 +40,42 @@ interface ModelsViewProps {
 export const ModelsView: React.FC<ModelsViewProps> = ({ onNotify }) => {
   const { t } = useI18n();
   const hardware = useAiHardware();
+  const localRuntime = useLocalRuntimeStatus();
+  const startLocal = useStartLocalRuntime();
+  const stopLocal = useStopLocalRuntime();
   const engines = useAiEngines();
   const models = useAiModels();
   const health = useStudioHealth();
   const installModel = useInstallAiModel();
   const cancelInstall = useCancelAiModelInstall();
   const uninstallModel = useUninstallAiModel();
+
+  const [selectedGguf, setSelectedGguf] = useState('');
+  const [contextSize, setContextSize] = useState(4096);
+
+  const discovered = localRuntime.data?.discovered_models ?? [];
+  const effectiveGguf = selectedGguf || discovered[0]?.path || '';
+
+  const handleStartLocal = async () => {
+    try {
+      await startLocal.mutateAsync({
+        model_path: effectiveGguf || undefined,
+        context_size: contextSize,
+      });
+      onNotify({ type: 'success', message: t('localRuntimeStarted') });
+    } catch (err) {
+      onNotify({ type: 'error', message: err instanceof Error ? err.message : String(err) });
+    }
+  };
+
+  const handleStopLocal = async () => {
+    try {
+      await stopLocal.mutateAsync();
+      onNotify({ type: 'info', message: t('localRuntimeStoppedMsg') });
+    } catch (err) {
+      onNotify({ type: 'error', message: err instanceof Error ? err.message : String(err) });
+    }
+  };
 
   const handleInstall = async (modelId: string) => {
     try {
@@ -54,6 +104,8 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ onNotify }) => {
     }
   };
 
+  const runtimeRunning = localRuntime.data?.running === true;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-6">
       <div className="mb-6">
@@ -63,6 +115,114 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ onNotify }) => {
         </h1>
         <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">{t('modelsSubtitle')}</p>
       </div>
+
+      {/* Managed Local Model Runtime (llama.cpp GGUF sidecar) */}
+      <section className="mb-8 rounded-2xl border border-pink-500/30 bg-zinc-50/70 p-5 dark:bg-studio-panel">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold text-zinc-900 dark:text-white">
+              {t('localRuntimeTitle')}
+            </h2>
+            <p className="mt-0.5 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+              {localRuntime.data?.binary_path
+                ? `${t('localRuntimeBinaryFound')}: ${localRuntime.data.binary_path}`
+                : t('localRuntimeBinaryMissing')}
+            </p>
+          </div>
+          <span
+            className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+              runtimeRunning
+                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                : 'bg-zinc-200 text-zinc-600 dark:bg-white/10 dark:text-zinc-300'
+            }`}
+          >
+            {runtimeRunning
+              ? `${t('localRuntimeRunning')}${localRuntime.data?.active_model_name ? ` · ${localRuntime.data.active_model_name}` : ''}`
+              : t('localRuntimeStopped')}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          <div className="md:col-span-2">
+            <FieldLabel htmlFor="local-gguf-select" label={t('localRuntimeSelectGguf')} />
+            <select
+              id="local-gguf-select"
+              value={effectiveGguf}
+              onChange={(e) => setSelectedGguf(e.target.value)}
+              disabled={discovered.length === 0}
+              className={INPUT_CLASS}
+            >
+              {discovered.length === 0 ? (
+                <option value="">{t('localRuntimeNoGguf')}</option>
+              ) : (
+                discovered.map((file) => (
+                  <option key={file.path} value={file.path}>
+                    {file.name} ({(file.size_bytes / 1_048_576).toFixed(1)} MB)
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+
+          <div>
+            <FieldLabel htmlFor="local-ctx-select" label={t('localRuntimeContextLabel')} />
+            <select
+              id="local-ctx-select"
+              value={contextSize}
+              onChange={(e) => setContextSize(Number(e.target.value))}
+              className={INPUT_CLASS}
+            >
+              <option value={2048}>2048</option>
+              <option value={4096}>4096</option>
+              <option value={8192}>8192</option>
+              <option value={16384}>16384</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          <SecondaryButton onClick={() => void localRuntime.refetch()}>
+            <RefreshCw size={13} />
+            {t('localRuntimeRefresh')}
+          </SecondaryButton>
+
+          <div className="flex items-center gap-2">
+            {runtimeRunning ? (
+              <SecondaryButton
+                onClick={() => void handleStopLocal()}
+                disabled={stopLocal.isPending}
+              >
+                <Square size={13} />
+                {t('localRuntimeStop')}
+              </SecondaryButton>
+            ) : (
+              <PrimaryButton
+                onClick={() => void handleStartLocal()}
+                disabled={
+                  startLocal.isPending ||
+                  !localRuntime.data?.binary_path ||
+                  discovered.length === 0
+                }
+              >
+                <Play size={14} />
+                {t('localRuntimeStart')}
+              </PrimaryButton>
+            )}
+          </div>
+        </div>
+
+        {localRuntime.data && localRuntime.data.log_tail.length > 0 && (
+          <details className="mt-4 rounded-xl border border-zinc-200 bg-white px-3 py-2 text-xs dark:border-white/10 dark:bg-studio-card">
+            <summary className="flex items-center gap-1.5 font-semibold text-zinc-600 dark:text-zinc-300">
+              <Terminal size={13} />
+              {t('localRuntimeLogs')}
+            </summary>
+            <pre className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+              {localRuntime.data.log_tail.join('\n')}
+            </pre>
+          </details>
+        )}
+      </section>
 
       {/* Hardware detection card */}
       <section className="mb-8 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-5 dark:border-white/5 dark:bg-studio-panel">
@@ -218,8 +378,8 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ onNotify }) => {
                         {model.description}
                       </p>
                       <p className="mt-1.5 font-mono text-[11px] tabular-nums text-zinc-400">
-                        {(model.size_mb / 1024).toFixed(2)} GB · min {model.min_vram_gb} GB VRAM ·
-                        engine: {model.engine_id}
+                        {model.filename} · {(model.size_mb / 1024).toFixed(2)} GB · min{' '}
+                        {model.min_vram_gb} GB VRAM
                       </p>
                     </div>
 

@@ -18,10 +18,11 @@ use crate::{
     credentials::{self, CredentialsStatus, ProviderCredentialStatus},
     error::AppError,
     hardware::{self, HardwareProfile},
+    local_runtime::LocalRuntimeStatus,
     models::{
         AiInferRequest, AiRunRecord, BackgroundJob, CreateItemRequest, CreateJournalRequest,
         HealthResponse, JournalEntry, ListItemsQuery, ModelStatusView, SetCredentialRequest,
-        StartJobRequest, StudioEvent, UpdateItemRequest, WorkspaceItem,
+        StartJobRequest, StartLocalRuntimeRequest, StudioEvent, UpdateItemRequest, WorkspaceItem,
     },
     resources::{self, ResourceResponse},
 };
@@ -62,6 +63,21 @@ pub async fn ai_hardware() -> Json<HardwareProfile> {
         .await
         .unwrap_or_else(|_| hardware::detect());
     Json(profile)
+}
+
+pub async fn ai_local_status(State(state): State<AppState>) -> Result<Json<LocalRuntimeStatus>, AppError> {
+    Ok(Json(state.ai.local_status().await?))
+}
+
+pub async fn ai_local_start(
+    State(state): State<AppState>,
+    Json(request): Json<StartLocalRuntimeRequest>,
+) -> Result<Json<LocalRuntimeStatus>, AppError> {
+    Ok(Json(state.ai.start_local_runtime(request).await?))
+}
+
+pub async fn ai_local_stop(State(state): State<AppState>) -> Result<Json<LocalRuntimeStatus>, AppError> {
+    Ok(Json(state.ai.stop_local_runtime().await?))
 }
 
 pub async fn ai_engines(State(state): State<AppState>) -> Result<Json<Vec<EngineDescriptor>>, AppError> {

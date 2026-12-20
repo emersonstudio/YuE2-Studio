@@ -1,13 +1,18 @@
 {
   "schema_version": 1,
   "providers": {
+    "local": {
+      "runtime": "llama-server",
+      "default_context_size": 4096,
+      "description": "Managed native llama.cpp sidecar running local GGUF models on loopback with zero Python or Node.js."
+    },
     "local_openai": {
       "default_base_url": "http://127.0.0.1:8080/v1",
-      "description": "Any local OpenAI-compatible native server (e.g., llama.cpp llama-server, Ollama, LM Studio)."
+      "description": "External local OpenAI-compatible runtime (Ollama, LM Studio, or manually started llama-server)."
     },
     "open_router": {
       "base_url": "https://openrouter.ai/api/v1",
-      "description": "Cloud multi-model gateway. Configure model IDs below or in Settings; API key lives server-side only."
+      "description": "Optional cloud fallback gateway. Configure model IDs below or in Settings; API key lives server-side only."
     }
   },
   "capabilities": [
@@ -15,24 +20,24 @@
       "id": "text_generation",
       "label": "Text & Chat LLM",
       "default_mode": "local",
-      "local_engine": "local-runtime",
-      "local_openai_model": null,
+      "local_engine": "local-llama",
+      "local_model": null,
       "openrouter_model": null
     },
     {
       "id": "embeddings",
       "label": "Semantic Embeddings",
       "default_mode": "local",
-      "local_engine": "local-runtime",
-      "local_openai_model": null,
+      "local_engine": "local-llama",
+      "local_model": null,
       "openrouter_model": null
     },
     {
       "id": "vision",
       "label": "Vision & Multimodal",
-      "default_mode": "open_router",
-      "local_engine": null,
-      "local_openai_model": null,
+      "default_mode": "local",
+      "local_engine": "local-llama",
+      "local_model": null,
       "openrouter_model": null
     },
     {
@@ -40,7 +45,7 @@
       "label": "Speech to Text (ASR)",
       "default_mode": "local",
       "local_engine": "onnx-asr",
-      "local_openai_model": null,
+      "local_model": null,
       "openrouter_model": null
     }
   ]

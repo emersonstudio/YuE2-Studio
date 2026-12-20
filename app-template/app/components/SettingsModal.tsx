@@ -46,6 +46,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, onNotify 
     language,
     theme,
     telemetry_enabled: false,
+    local_runtime_binary: null,
+    local_model_path: null,
+    local_context_size: 4096,
     local_openai_base_url: 'http://127.0.0.1:8080/v1',
     provider_selections: [],
   });
@@ -201,7 +204,70 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ onClose, onNotify 
           <div className="space-y-5">
             <Notice tone="info" text={t('providersNotice')} role={null} />
 
-            {/* Local OpenAI-compatible runtime URL */}
+            {/* Managed local llama.cpp settings */}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <FieldLabel
+                  htmlFor="settings-local-bin"
+                  label={t('localBinarySettingLabel')}
+                />
+                <input
+                  id="settings-local-bin"
+                  value={draft.local_runtime_binary ?? ''}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      local_runtime_binary: e.target.value.trim() || null,
+                    })
+                  }
+                  placeholder="llama-server"
+                  className={`${INPUT_CLASS} font-mono text-xs`}
+                />
+              </div>
+
+              <div>
+                <FieldLabel
+                  htmlFor="settings-local-ctx"
+                  label={t('localContextSettingLabel')}
+                />
+                <input
+                  id="settings-local-ctx"
+                  type="number"
+                  min={512}
+                  max={131072}
+                  step={512}
+                  value={draft.local_context_size}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      local_context_size: Number(e.target.value) || 4096,
+                    })
+                  }
+                  className={`${INPUT_CLASS} font-mono text-xs`}
+                />
+              </div>
+            </div>
+
+            <div>
+              <FieldLabel
+                htmlFor="settings-local-model-path"
+                label={t('localModelSettingLabel')}
+              />
+              <input
+                id="settings-local-model-path"
+                value={draft.local_model_path ?? ''}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    local_model_path: e.target.value.trim() || null,
+                  })
+                }
+                placeholder="/path/to/model.gguf"
+                className={`${INPUT_CLASS} font-mono text-xs`}
+              />
+            </div>
+
+            {/* External local OpenAI-compatible runtime URL */}
             <div>
               <FieldLabel
                 htmlFor="settings-local-openai-url"

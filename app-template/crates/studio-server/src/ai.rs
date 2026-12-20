@@ -1,14 +1,11 @@
-//! Model-agnostic AI engine registry, local model catalog manager, and
-//! capability-level inference router (`Local`, `LocalOpenAi`, `OpenRouter`).
-//!
-//! No handler or UI component hardcodes a single model's behavior:
-//! - Model profiles come from `config/model-catalog.json` (bundled as fallback)
-//! - Capability routing comes from `StudioSettings` (SQLite)
-//! - Remote API keys come exclusively from server-side `credentials`
+//! Model-agnostic AI engine registry, local model catalog manager, managed
+//! `llama-server` sidecar runtime, and capability-level inference router
+//! (`Local`, `LocalOpenAi`, `OpenRouter`).
 
 use std::{
     collections::HashMap,
     fs,
+    io::Write,
     path::PathBuf,
     sync::{
         Arc,
@@ -18,6 +15,7 @@ use std::{
 };
 
 use chrono::Utc;
+use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use studio_core::{
@@ -31,9 +29,10 @@ use crate::{
     credentials,
     db::Store,
     error::AppError,
+    local_runtime::{LocalModelRuntime, LocalRuntimeStatus},
     models::{
         AiInferRequest, AiRunRecord, CreateJournalRequest, InstalledModelRecord, ModelStatusView,
-        StudioEvent,
+        StartLocalRuntimeRequest, StudioEvent,
     },
 };
 
@@ -54,6 +53,7 @@ pub struct AiService {
     store: Store,
     paths: RuntimePaths,
     http: reqwest::Client,
+    local_runtime: LocalModelRuntime,
     catalog: Arc<Vec<ModelCatalogEntry>>,
     installs: Arc<RwLock<HashMap<String, ActiveInstall>>>,
     events: broadcast::Sender<StudioEvent>,
@@ -67,18 +67,64 @@ impl AiService {
     ) -> Self {
         let catalog = load_catalog();
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(90))
+            .timeout(Duration::from_secs(120))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
+        let local_runtime = LocalModelRuntime::new(paths.clone(), http.clone());
 
         Self {
             store,
             paths,
             http,
+            local_runtime,
             catalog: Arc::new(catalog),
             installs: Arc::new(RwLock::new(HashMap::new())),
             events,
         }
+    }
+
+    pub async fn local_status(&self) -> Result<LocalRuntimeStatus, AppError> {
+        let settings = self.store.get_settings()?;
+        Ok(self.local_runtime.status(&settings).await)
+    }
+
+    pub async fn start_local_runtime(
+        &self,
+        request: StartLocalRuntimeRequest,
+    ) -> Result<LocalRuntimeStatus, AppError> {
+        let settings = self.store.get_settings()?;
+        let (_, model_name) = self
+            .local_runtime
+            .ensure_running(
+                &settings,
+                request.model_path.as_deref(),
+                request.context_size,
+            )
+            .await
+            .map_err(|err| AppError::BadRequest(err.to_string()))?;
+
+        let _ = self.store.append_journal(CreateJournalRequest {
+            source: "ai".into(),
+            tone: "success".into(),
+            action: "start_local_model".into(),
+            target: model_name.clone(),
+            text: format!("Started local llama-server with '{model_name}'"),
+        });
+
+        Ok(self.local_runtime.status(&settings).await)
+    }
+
+    pub async fn stop_local_runtime(&self) -> Result<LocalRuntimeStatus, AppError> {
+        self.local_runtime.stop().await;
+        let settings = self.store.get_settings()?;
+        let _ = self.store.append_journal(CreateJournalRequest {
+            source: "ai".into(),
+            tone: "info".into(),
+            action: "stop_local_model".into(),
+            target: "local-llama".into(),
+            text: "Stopped local llama-server sidecar".into(),
+        });
+        Ok(self.local_runtime.status(&settings).await)
     }
 
     /// Expose install state, capabilities, streaming, and cancellation metadata
@@ -87,31 +133,41 @@ impl AiService {
         let installed = self.store.list_installed_models()?;
         let creds = credentials::status(&self.paths.data_root);
         let settings = self.store.get_settings()?;
+        let local_status = self.local_runtime.status(&settings).await;
 
-        let local_llm_model = installed
-            .iter()
-            .find(|m| m.engine_id == "local-runtime" && m.status == InstallState::Installed);
+        let has_binary = local_status.binary_path.is_some();
+        let has_gguf = !local_status.discovered_models.is_empty();
+        let local_installed = has_binary && has_gguf;
         let asr_model = installed
             .iter()
             .find(|m| m.engine_id == "onnx-asr" && m.status == InstallState::Installed);
 
         Ok(vec![
             EngineDescriptor {
-                id: "local-runtime".into(),
-                display_name: "Native Local Runtime (GGUF / ONNX)".into(),
-                runtime_kind: "native_adapter".into(),
-                capabilities: vec!["text_generation".into(), "embeddings".into()],
+                id: "local-llama".into(),
+                display_name: "Managed Local Runtime (llama.cpp GGUF)".into(),
+                runtime_kind: "llama_cpp_sidecar".into(),
+                capabilities: vec![
+                    "text_generation".into(),
+                    "embeddings".into(),
+                    "vision".into(),
+                ],
                 execution_mode: ExecutionMode::Local,
-                install_state: if local_llm_model.is_some() {
+                install_state: if local_installed {
                     InstallState::Installed
                 } else {
                     InstallState::NotInstalled
                 },
-                installed: local_llm_model.is_some(),
-                ready: true,
+                installed: local_installed,
+                ready: local_status.ready || local_installed,
                 supports_streaming: true,
                 supports_cancellation: true,
-                active_model_id: local_llm_model.map(|m| m.model_id.clone()),
+                active_model_id: local_status.active_model_name.or_else(|| {
+                    local_status
+                        .discovered_models
+                        .first()
+                        .map(|m| m.name.clone())
+                }),
             },
             EngineDescriptor {
                 id: "onnx-asr".into(),
@@ -133,7 +189,7 @@ impl AiService {
             EngineDescriptor {
                 id: "local-openai".into(),
                 display_name: format!(
-                    "Local OpenAI-Compatible Server ({})",
+                    "External Local Server ({})",
                     settings.local_openai_base_url
                 ),
                 runtime_kind: "openai_compatible_loopback".into(),
@@ -152,7 +208,7 @@ impl AiService {
             },
             EngineDescriptor {
                 id: "openrouter".into(),
-                display_name: "OpenRouter Cloud Gateway".into(),
+                display_name: "OpenRouter Cloud Gateway (Optional)".into(),
                 runtime_kind: "openrouter_http".into(),
                 capabilities: vec![
                     "text_generation".into(),
@@ -188,6 +244,11 @@ impl AiService {
             .catalog
             .iter()
             .map(|entry| {
+                let expected_file = self
+                    .paths
+                    .models_dir
+                    .join(&entry.engine_id)
+                    .join(&entry.filename);
                 if let Some(in_progress) = active.get(&entry.id) {
                     ModelStatusView {
                         catalog: entry.clone(),
@@ -208,6 +269,14 @@ impl AiService {
                         local_path: Some(rec.local_path.clone()),
                         installed_at: Some(rec.installed_at.clone()),
                     }
+                } else if expected_file.is_file() {
+                    ModelStatusView {
+                        catalog: entry.clone(),
+                        install_state: InstallState::Installed,
+                        progress: 100,
+                        local_path: Some(expected_file.display().to_string()),
+                        installed_at: None,
+                    }
                 } else {
                     ModelStatusView {
                         catalog: entry.clone(),
@@ -224,8 +293,11 @@ impl AiService {
     }
 
     /// Starts a cancellable installation workflow for a catalog model.
-    /// In derived apps, replace the staged manifest write with the actual
-    /// checksum-verified GGUF/ONNX download into `paths.models_dir`.
+    /// - If `download_url` is configured in `config/model-catalog.json`, streams
+    ///   the real GGUF/ONNX file into `<models_dir>/<engine_id>/<filename>.part`
+    ///   with live byte progress and atomic rename.
+    /// - Otherwise, registers an already-present local file or prepares the
+    ///   model directory with a manifest for drop-in `.gguf` installation.
     pub async fn install_model(&self, model_id: &str) -> Result<ModelStatusView, AppError> {
         let entry = self
             .catalog
@@ -260,57 +332,82 @@ impl AiService {
         let service = self.clone();
         let model_entry = entry.clone();
         tokio::spawn(async move {
-            for pct in [25u8, 55, 85, 100] {
-                tokio::time::sleep(Duration::from_millis(180)).await;
-                if cancelled.load(Ordering::Relaxed) {
-                    service.installs.write().await.remove(&model_entry.id);
-                    let _ = service.events.send(StudioEvent::ModelUpdated {
-                        model_id: model_entry.id.clone(),
-                        install_state: InstallState::NotInstalled,
-                        progress: 0,
-                    });
-                    return;
-                }
-                if let Some(state) = service.installs.write().await.get_mut(&model_entry.id) {
-                    state.progress = pct;
-                }
-                if pct < 100 {
-                    let _ = service.events.send(StudioEvent::ModelUpdated {
-                        model_id: model_entry.id.clone(),
-                        install_state: InstallState::Installing,
-                        progress: pct,
-                    });
-                }
-            }
+            let target_dir = service.paths.models_dir.join(&model_entry.engine_id);
+            let target_file = target_dir.join(&model_entry.filename);
 
-            let target_dir = service
-                .paths
-                .models_dir
-                .join(&model_entry.engine_id)
-                .join(&model_entry.id);
-            let manifest_path = target_dir.join("model-manifest.json");
-            let write_result = fs::create_dir_all(&target_dir).and_then(|()| {
-                let manifest = json!({
-                    "id": model_entry.id,
-                    "engine_id": model_entry.engine_id,
-                    "capability": model_entry.capability,
-                    "format": model_entry.format,
-                    "installed_at": Utc::now().to_rfc3339(),
-                    "note": "Template manifest stub. Replace installer step with verified weight download for production engines."
-                });
-                fs::write(&manifest_path, manifest.to_string())
-            });
+            let outcome: anyhow::Result<(PathBuf, u64)> =
+                if let Some(url) = model_entry.download_url.as_deref() {
+                    service
+                        .download_model_file(
+                            &model_entry.id,
+                            url,
+                            &target_file,
+                            cancelled.clone(),
+                        )
+                        .await
+                } else {
+                    for pct in [30u8, 70, 100] {
+                        tokio::time::sleep(Duration::from_millis(120)).await;
+                        if cancelled.load(Ordering::Relaxed) {
+                            service.installs.write().await.remove(&model_entry.id);
+                            let _ = service.events.send(StudioEvent::ModelUpdated {
+                                model_id: model_entry.id.clone(),
+                                install_state: InstallState::NotInstalled,
+                                progress: 0,
+                            });
+                            return;
+                        }
+                        if let Some(state) = service.installs.write().await.get_mut(&model_entry.id)
+                        {
+                            state.progress = pct;
+                        }
+                        if pct < 100 {
+                            let _ = service.events.send(StudioEvent::ModelUpdated {
+                                model_id: model_entry.id.clone(),
+                                install_state: InstallState::Installing,
+                                progress: pct,
+                            });
+                        }
+                    }
+
+                    let manifest_dir = target_dir.join(&model_entry.id);
+                    let manifest_path = manifest_dir.join("model-manifest.json");
+                    fs::create_dir_all(&manifest_dir)
+                        .and_then(|()| {
+                            let manifest = json!({
+                                "id": model_entry.id,
+                                "engine_id": model_entry.engine_id,
+                                "capability": model_entry.capability,
+                                "format": model_entry.format,
+                                "expected_weights": target_file.display().to_string(),
+                                "installed_at": Utc::now().to_rfc3339(),
+                            });
+                            fs::write(&manifest_path, manifest.to_string())
+                        })
+                        .map(|()| {
+                            let bytes = fs::metadata(&target_file)
+                                .map(|m| m.len())
+                                .unwrap_or(model_entry.size_mb * 1_048_576);
+                            let path = if target_file.is_file() {
+                                target_file
+                            } else {
+                                manifest_path
+                            };
+                            (path, bytes)
+                        })
+                        .map_err(Into::into)
+                };
 
             service.installs.write().await.remove(&model_entry.id);
 
-            match write_result {
-                Ok(()) => {
+            match outcome {
+                Ok((local_path, size_bytes)) => {
                     let record = InstalledModelRecord {
                         model_id: model_entry.id.clone(),
                         engine_id: model_entry.engine_id.clone(),
                         capability: model_entry.capability.clone(),
-                        local_path: manifest_path.display().to_string(),
-                        size_bytes: model_entry.size_mb * 1_048_576,
+                        local_path: local_path.display().to_string(),
+                        size_bytes,
                         status: InstallState::Installed,
                         installed_at: Utc::now().to_rfc3339(),
                     };
@@ -320,7 +417,7 @@ impl AiService {
                         tone: "success".into(),
                         action: "install_model".into(),
                         target: model_entry.id.clone(),
-                        text: format!("Installed local AI model '{}'", model_entry.display_name),
+                        text: format!("Registered local AI model '{}'", model_entry.display_name),
                     });
                     let _ = service.events.send(StudioEvent::ModelUpdated {
                         model_id: model_entry.id,
@@ -347,6 +444,53 @@ impl AiService {
         })
     }
 
+    async fn download_model_file(
+        &self,
+        model_id: &str,
+        url: &str,
+        target_file: &PathBuf,
+        cancelled: Arc<AtomicBool>,
+    ) -> anyhow::Result<(PathBuf, u64)> {
+        if let Some(parent) = target_file.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let part_path = target_file.with_extension("part");
+        let response = self.http.get(url).send().await?.error_for_status()?;
+        let total = response.content_length().unwrap_or(0);
+        let mut file = fs::File::create(&part_path)?;
+        let mut downloaded: u64 = 0;
+        let mut last_pct: u8 = 5;
+        let mut stream = response.bytes_stream();
+
+        while let Some(chunk) = stream.next().await {
+            if cancelled.load(Ordering::Relaxed) {
+                drop(file);
+                let _ = fs::remove_file(&part_path);
+                anyhow::bail!("download cancelled by user");
+            }
+            let bytes = chunk?;
+            file.write_all(&bytes)?;
+            downloaded += bytes.len() as u64;
+            if let Some(ratio) = downloaded.saturating_mul(100).checked_div(total) {
+                let pct = ratio.min(99) as u8;
+                if pct > last_pct {
+                    last_pct = pct;
+                    if let Some(state) = self.installs.write().await.get_mut(model_id) {
+                        state.progress = pct;
+                    }
+                    let _ = self.events.send(StudioEvent::ModelUpdated {
+                        model_id: model_id.to_string(),
+                        install_state: InstallState::Installing,
+                        progress: pct,
+                    });
+                }
+            }
+        }
+        drop(file);
+        fs::rename(&part_path, target_file)?;
+        Ok((target_file.clone(), downloaded))
+    }
+
     pub async fn cancel_model_install(&self, model_id: &str) -> Result<(), AppError> {
         let guard = self.installs.read().await;
         if let Some(active) = guard.get(model_id) {
@@ -365,10 +509,16 @@ impl AiService {
         }
         if let Some(local_path) = self.store.delete_installed_model(model_id)? {
             let path = PathBuf::from(local_path);
-            if let Some(dir) = path.parent()
-                && dir.starts_with(&self.paths.models_dir)
-            {
-                let _ = fs::remove_dir_all(dir);
+            if path.starts_with(&self.paths.models_dir) {
+                if path.file_name().and_then(|n| n.to_str()) == Some("model-manifest.json") {
+                    if let Some(dir) = path.parent()
+                        && dir.starts_with(&self.paths.models_dir)
+                    {
+                        let _ = fs::remove_dir_all(dir);
+                    }
+                } else {
+                    let _ = fs::remove_file(&path);
+                }
             }
         }
         let _ = self.events.send(StudioEvent::ModelUpdated {
@@ -379,8 +529,13 @@ impl AiService {
         Ok(())
     }
 
-    /// Execute capability-routed inference using the user's selected mode
-    /// (`Local`, `LocalOpenAi`, or `OpenRouter`) and persist the run to SQLite.
+    /// Execute capability-routed inference preferring real local models:
+    /// - `Local`: starts/uses the managed `llama-server` sidecar with a local
+    ///   `.gguf` file; if not installed yet, falls back to a running local
+    ///   OpenAI-compatible server on `local_openai_base_url` before returning
+    ///   actionable local setup instructions.
+    /// - `LocalOpenAi`: sends directly to `settings.local_openai_base_url`.
+    /// - `OpenRouter`: sends to OpenRouter using server-side credentials.
     pub async fn infer(&self, request: AiInferRequest) -> Result<AiRunRecord, AppError> {
         let prompt = request.prompt.trim().to_string();
         if prompt.is_empty() {
@@ -388,13 +543,19 @@ impl AiService {
         }
 
         let settings = self.store.get_settings()?;
-        let (mode, engine_id, model_id) = self.resolve_route(&settings, &request)?;
+        let (mode, mut engine_id, mut model_id) = self.resolve_route(&settings, &request)?;
         let started = Instant::now();
 
         let response_text = match mode {
             ExecutionMode::Local => {
-                self.run_local_adapter(&request.capability, &model_id, &prompt)
-                    .await?
+                self.run_local_model(
+                    &settings,
+                    &request,
+                    &prompt,
+                    &mut engine_id,
+                    &mut model_id,
+                )
+                .await?
             }
             ExecutionMode::LocalOpenAi => {
                 self.run_openai_compatible(
@@ -415,7 +576,7 @@ impl AiService {
                 let (api_key, _) = credentials::read_openrouter_key(&self.paths.data_root)
                     .ok_or_else(|| {
                         AppError::BadRequest(
-                            "OpenRouter API key is not configured. Save it in Settings → Providers or set OPENROUTER_API_KEY."
+                            "OpenRouter API key is not configured. Save it in Settings → AI Providers or set OPENROUTER_API_KEY."
                                 .into(),
                         )
                     })?;
@@ -453,7 +614,7 @@ impl AiService {
             action: "infer".into(),
             target: run.model_id.clone(),
             text: format!(
-                "Completed {} inference via {} ({} ms)",
+                "Completed {} inference locally/remotely via {} ({} ms)",
                 run.capability, run.engine_id, run.latency_ms
             ),
         });
@@ -462,6 +623,103 @@ impl AiService {
         });
 
         Ok(run)
+    }
+
+    async fn run_local_model(
+        &self,
+        settings: &StudioSettings,
+        request: &AiInferRequest,
+        prompt: &str,
+        engine_id: &mut String,
+        model_id: &mut String,
+    ) -> Result<String, AppError> {
+        let requested_model = request
+            .model_override
+            .as_deref()
+            .filter(|s| !s.trim().is_empty());
+
+        // 1. If the managed llama-server sidecar is already running and matches, use it directly.
+        if let Some((base_url, active_name)) = self.local_runtime.active_base_url().await
+            && requested_model.is_none()
+        {
+            *engine_id = "local-llama".into();
+            *model_id = active_name;
+            return self
+                .run_openai_compatible(
+                    &base_url,
+                    None,
+                    model_id,
+                    request.system_prompt.as_deref(),
+                    prompt,
+                    request.temperature,
+                    request.max_tokens,
+                    false,
+                )
+                .await;
+        }
+
+        // 2. If a real llama-server binary and a local .gguf file exist on disk, launch the sidecar.
+        let has_binary = self.local_runtime.find_binary(settings).is_some();
+        let has_gguf = self
+            .local_runtime
+            .resolve_model_path(settings, requested_model)
+            .is_some();
+        if has_binary && has_gguf {
+            let (base_url, model_name) = self
+                .local_runtime
+                .ensure_running(settings, requested_model, None)
+                .await
+                .map_err(|err| AppError::BadRequest(err.to_string()))?;
+            *engine_id = "local-llama".into();
+            *model_id = model_name;
+            return self
+                .run_openai_compatible(
+                    &base_url,
+                    None,
+                    model_id,
+                    request.system_prompt.as_deref(),
+                    prompt,
+                    request.temperature,
+                    request.max_tokens,
+                    false,
+                )
+                .await;
+        }
+
+        // 3. Otherwise, try an already-running local OpenAI-compatible runtime on loopback
+        // (e.g., Ollama, LM Studio, or user-launched llama-server on settings.local_openai_base_url).
+        let local_url = settings.local_openai_base_url.trim();
+        if !local_url.is_empty() {
+            let target_model = requested_model
+                .map(String::from)
+                .unwrap_or_else(|| model_id.clone());
+            if let Ok(answer) = self
+                .run_openai_compatible(
+                    local_url,
+                    credentials::read_local_openai_key(&self.paths.data_root)
+                        .map(|(k, _)| k)
+                        .as_deref(),
+                    &target_model,
+                    request.system_prompt.as_deref(),
+                    prompt,
+                    request.temperature,
+                    request.max_tokens,
+                    false,
+                )
+                .await
+            {
+                *engine_id = "local-openai".into();
+                *model_id = target_model;
+                return Ok(answer);
+            }
+        }
+
+        Err(AppError::BadRequest(format!(
+            "No local AI model runtime is ready yet. To run a local model: (1) drop a .gguf model file into '{}', and (2) place 'llama-server' in '{}/runtime/' (or start Ollama / LM Studio / llama-server at '{}').",
+            self.paths.models_dir.display(),
+            self.paths.models_dir.display(),
+            settings.local_openai_base_url
+        )))
     }
 
     fn resolve_route(
@@ -483,12 +741,12 @@ impl AiService {
             ExecutionMode::Local => {
                 let engine = selection
                     .and_then(|s| s.local_engine.clone())
-                    .unwrap_or_else(|| "local-runtime".into());
+                    .unwrap_or_else(|| "local-llama".into());
                 let model = request
                     .model_override
                     .clone()
                     .or_else(|| selection.and_then(|s| s.local_model.clone()))
-                    .unwrap_or_else(|| "local-llm-light-q4".into());
+                    .unwrap_or_else(|| "local-model".into());
                 Ok((mode, engine, model))
             }
             ExecutionMode::LocalOpenAi => {
@@ -508,44 +766,13 @@ impl AiService {
                     .filter(|s| !s.trim().is_empty())
                     .ok_or_else(|| {
                         AppError::BadRequest(format!(
-                            "No OpenRouter model identifier configured for capability '{}'. Configure it in Settings → Providers or config/provider-profiles.json.",
+                            "No OpenRouter model identifier configured for capability '{}'. Configure it in Settings → AI Providers.",
                             request.capability
                         ))
                     })?;
                 Ok((mode, "openrouter".into(), model))
             }
         }
-    }
-
-    /// Reference local adapter implementation.
-    /// Derived apps replace this method with a real native FFI/process bridge
-    /// (e.g., `llama.cpp`, `whisper.cpp`, `onnxruntime`, or CUDA/Vulkan engine).
-    async fn run_local_adapter(
-        &self,
-        capability: &str,
-        model_id: &str,
-        prompt: &str,
-    ) -> Result<String, AppError> {
-        tokio::time::sleep(Duration::from_millis(80)).await;
-        let installed = self
-            .store
-            .list_installed_models()?
-            .into_iter()
-            .any(|m| m.model_id == model_id && m.status == InstallState::Installed);
-
-        let install_note = if installed {
-            format!("Model '{model_id}' is installed in local storage.")
-        } else {
-            format!(
-                "Model '{model_id}' is not installed yet (template offline preview). Install it in Models & Engines or connect a native llama.cpp / ONNX binary."
-            )
-        };
-
-        Ok(format!(
-            "[local-runtime · {capability} · {model_id}]\n{install_note}\n\nReceived prompt ({} chars):\n> {}",
-            prompt.chars().count(),
-            prompt
-        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -588,7 +815,7 @@ impl AiService {
 
         let response = req.send().await.map_err(|err| {
             AppError::BadRequest(format!(
-                "Could not reach AI provider at {endpoint}: {err}"
+                "Could not reach AI runtime at {endpoint}: {err}"
             ))
         })?;
 
@@ -600,9 +827,9 @@ impl AiService {
         if !status.is_success() {
             let msg = body["error"]["message"]
                 .as_str()
-                .unwrap_or("AI provider returned an error.");
+                .unwrap_or("AI runtime returned an error.");
             return Err(AppError::BadRequest(format!(
-                "AI provider error ({status}): {msg}"
+                "AI runtime error ({status}): {msg}"
             )));
         }
 
@@ -610,7 +837,7 @@ impl AiService {
             .as_str()
             .ok_or_else(|| {
                 AppError::Internal(anyhow::anyhow!(
-                    "AI provider response did not include choices[0].message.content"
+                    "AI runtime response did not include choices[0].message.content"
                 ))
             })?;
 

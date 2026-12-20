@@ -45,8 +45,31 @@ export interface StudioSettings {
   language: string;
   theme: 'light' | 'dark';
   telemetry_enabled: boolean;
+  local_runtime_binary?: string | null;
+  local_model_path?: string | null;
+  local_context_size: number;
   local_openai_base_url: string;
   provider_selections: ProviderSelection[];
+}
+
+export interface LocalModelFile {
+  name: string;
+  path: string;
+  size_bytes: number;
+}
+
+export interface LocalRuntimeStatus {
+  running: boolean;
+  ready: boolean;
+  binary_path?: string | null;
+  active_model_path?: string | null;
+  active_model_name?: string | null;
+  base_url?: string | null;
+  pid?: number | null;
+  context_size: number;
+  models_dir: string;
+  discovered_models: LocalModelFile[];
+  log_tail: string[];
 }
 
 export interface EngineDescriptor {
@@ -80,6 +103,8 @@ export interface ModelStatusView {
   engine_id: string;
   capability: string;
   format: string;
+  filename: string;
+  download_url?: string | null;
   tier: string;
   size_mb: number;
   min_vram_gb: number;

@@ -9,6 +9,7 @@ pub mod db;
 pub mod error;
 pub mod hardware;
 pub mod jobs;
+pub mod local_runtime;
 pub mod models;
 pub mod resources;
 pub mod routes;
@@ -83,8 +84,11 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(routes::health))
         .route("/v1/system/resources", get(routes::system_resources))
-        // AI models, local/cloud engines, hardware & inference
+        // AI models, local llama.cpp runtime, hardware & inference
         .route("/v1/ai/hardware", get(routes::ai_hardware))
+        .route("/v1/ai/local/status", get(routes::ai_local_status))
+        .route("/v1/ai/local/start", post(routes::ai_local_start))
+        .route("/v1/ai/local/stop", post(routes::ai_local_stop))
         .route("/v1/ai/engines", get(routes::ai_engines))
         .route("/v1/ai/models", get(routes::ai_models))
         .route("/v1/ai/models/{id}/install", post(routes::ai_install_model))
